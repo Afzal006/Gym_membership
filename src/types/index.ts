@@ -194,6 +194,8 @@ export interface TrialBooking {
   bookingCode: string;
   visitorName: string;
   mobile: string;
+  email?: string;
+  fitnessGoal?: string;
   date: string;
   slotId: string;
   slotLabel: string;
