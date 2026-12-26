@@ -1,0 +1,1 @@
+"""FITZONE FastAPI backend package."""
