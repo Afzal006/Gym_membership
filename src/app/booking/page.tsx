@@ -2,564 +2,621 @@
 
 import React from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
   Calendar,
+  CheckCircle2,
   Clock,
   CreditCard,
-  Search,
-  Sparkles,
-  Users,
+  Loader2,
   RefreshCw,
+  Search,
   XCircle,
 } from 'lucide-react';
 import { PublicShell } from '@/components/layout/PublicShell';
-import { TRIAL_SLOTS_TEMPLATE } from '@/data/crm';
 import {
-  getSlotsForDate,
-  isValidIndianMobile,
-  saveTrialBookings,
-  useTrialBookings,
-} from '@/lib/trialBookingStore';
-import { TrialBooking } from '@/types';
-import { generateDemoBookingCode } from '@/lib/utils';
+  PublicTrialBooking,
+  PublicTrialSlot,
+  trialsApi,
+} from '@/lib/trialsApi';
 
-type Tab = 'book' | 'conversational' | 'lookup';
+interface RazorpayCheckoutSuccess {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayInstance {
+  open: () => void;
+  on: (event: string, cb: (resp: { error?: { description?: string } }) => void) => void;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => RazorpayInstance;
+  }
+}
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true), { once: true });
+      existing.addEventListener('error', () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+type Tab = 'book' | 'lookup';
 
 export default function BookingPage() {
   const [tab, setTab] = React.useState<Tab>('book');
-  const bookings = useTrialBookings();
+  const [slots, setSlots] = React.useState<PublicTrialSlot[]>([]);
+  const [slotsLoading, setSlotsLoading] = React.useState(true);
+  const [slotsError, setSlotsError] = React.useState('');
 
-  // Standard booking form
-  const [date, setDate] = React.useState('2026-12-24');
-  const [selectedSlotId, setSelectedSlotId] = React.useState('slot-1');
+  const [selectedSlotId, setSelectedSlotId] = React.useState('');
   const [visitorName, setVisitorName] = React.useState('');
   const [mobile, setMobile] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [fitnessGoal, setFitnessGoal] = React.useState('');
-  const [error, setError] = React.useState('');
-  const [createdBooking, setCreatedBooking] = React.useState<TrialBooking | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [paying, setPaying] = React.useState(false);
+  const [paymentMessage, setPaymentMessage] = React.useState('');
+  const [formError, setFormError] = React.useState('');
+  const [createdBooking, setCreatedBooking] = React.useState<PublicTrialBooking | null>(null);
 
-  // Conversational AI booking helper (Feature 2 - Mock)
-  const [aiPrompt, setAiPrompt] = React.useState('Tomorrow evening around 6:30 PM');
-  const [aiSuggestedSlot, setAiSuggestedSlot] = React.useState(TRIAL_SLOTS_TEMPLATE[4]);
+  // Lookup / reschedule / cancel
+  const [lookupRef, setLookupRef] = React.useState('');
+  const [lookupMobile, setLookupMobile] = React.useState('');
+  const [lookupLoading, setLookupLoading] = React.useState(false);
+  const [lookupError, setLookupError] = React.useState('');
+  const [lookupNotice, setLookupNotice] = React.useState('');
+  const [lookupResult, setLookupResult] = React.useState<PublicTrialBooking | null>(null);
+  const [rescheduleSlotId, setRescheduleSlotId] = React.useState('');
 
-  // Lookup
-  const [lookupCode, setLookupCode] = React.useState('DEMO-TR-8K4M2P');
-  const [lookupResult, setLookupResult] = React.useState<TrialBooking | null>(null);
-  const [lookupMessage, setLookupMessage] = React.useState('');
-  const [rescheduleDate, setRescheduleDate] = React.useState('2026-12-26');
+  const loadSlots = React.useCallback(async () => {
+    setSlotsLoading(true);
+    setSlotsError('');
+    try {
+      const data = await trialsApi.listSlots();
+      setSlots(data);
+      const firstOpen = data.find((s) => s.remaining_capacity > 0);
+      if (firstOpen) setSelectedSlotId((prev) => prev || firstOpen.id);
+    } catch (err) {
+      setSlotsError(
+        err instanceof Error
+          ? err.message
+          : 'Could not load available trial slots from the server.'
+      );
+    } finally {
+      setSlotsLoading(false);
+    }
+  }, []);
 
-  const slots = React.useMemo(() => getSlotsForDate(date, bookings), [date, bookings]);
-  const selectedSlot = slots.find((s) => s.id === selectedSlotId) || slots[0];
-  const displayedLookup =
-    lookupResult || bookings.find((b) => b.bookingCode.toLowerCase() === lookupCode.trim().toLowerCase()) || null;
+  React.useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const data = await trialsApi.listSlots();
+        if (!active) return;
+        setSlots(data);
+        const firstOpen = data.find((s) => s.remaining_capacity > 0);
+        if (firstOpen) setSelectedSlotId(firstOpen.id);
+      } catch (err) {
+        if (!active) return;
+        setSlotsError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load available trial slots from the server.'
+        );
+      } finally {
+        if (active) setSlotsLoading(false);
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const handleConfirmDemo = (e: React.FormEvent) => {
+  const handlePayRazorpay = async (
+    bookingRef: string,
+    phone: string,
+    onUpdate: (updated: PublicTrialBooking) => void,
+    onErr: (msg: string) => void
+  ) => {
+    setPaying(true);
+    setPaymentMessage('');
+    onErr('');
+    try {
+      const order = await trialsApi.createPaymentOrder(bookingRef, phone);
+      const loaded = await loadRazorpayCheckoutScript();
+      if (!loaded || !window.Razorpay) {
+        onErr('Could not load Razorpay Checkout.js. Check your internet connection and retry.');
+        return;
+      }
+
+      const rzp = new window.Razorpay({
+        key: order.key_id,
+        amount: order.amount_paise,
+        currency: order.currency,
+        name: 'FITZONE',
+        description: `Trial Session Fee (${order.booking_reference})`,
+        order_id: order.order_id,
+        prefill: {
+          name: order.customer_name,
+          email: order.customer_email || undefined,
+          contact: order.customer_phone,
+        },
+        theme: { color: '#FF6B1A' },
+        handler: async (resp: RazorpayCheckoutSuccess) => {
+          try {
+            const verified = await trialsApi.verifyPayment({
+              booking_reference: order.booking_reference,
+              provider_order_id: resp.razorpay_order_id,
+              provider_payment_id: resp.razorpay_payment_id,
+              signature: resp.razorpay_signature,
+            });
+            onUpdate(verified);
+            setPaymentMessage(verified.message);
+            await loadSlots();
+          } catch (err) {
+            onErr(
+              err instanceof Error
+                ? err.message
+                : 'Payment verification failed on the server. Booking remains unconfirmed.'
+            );
+          } finally {
+            setPaying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setPaymentMessage(
+              'Payment cancelled or closed before completion. Your booking remains PENDING until verified.'
+            );
+            setPaying(false);
+          },
+        },
+      });
+
+      rzp.on('payment.failed', (resp) => {
+        onErr(
+          resp?.error?.description ||
+            'Razorpay Test Mode payment failed. No booking was confirmed.'
+        );
+        setPaying(false);
+      });
+
+      rzp.open();
+    } catch (err) {
+      onErr(
+        err instanceof Error
+          ? err.message
+          : 'Unable to initiate Razorpay Test Mode checkout.'
+      );
+      setPaying(false);
+    }
+  };
+
+  const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (visitorName.trim().length < 2) {
-      setError('Please enter your full name.');
-      return;
-    }
-    if (!isValidIndianMobile(mobile)) {
-      setError('Please enter a valid 10-digit Indian mobile number (starting with 6–9).');
-      return;
-    }
-    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Please enter a valid email address or leave it blank.');
-      return;
-    }
-    if (!selectedSlot || selectedSlot.remaining <= 0) {
-      setError('Selected time slot is full. Please choose another available slot.');
-      return;
-    }
-    const duplicate = bookings.some(
-      (b) =>
-        b.status !== 'Cancelled' &&
-        b.date === date &&
-        b.slotId === selectedSlot.id &&
-        b.mobile === mobile.trim()
-    );
-    if (duplicate) {
-      setError('You already have an active demo booking for this date and slot.');
+    setFormError('');
+    setCreatedBooking(null);
+
+    if (!selectedSlotId) {
+      setFormError('Please select an available trial time slot.');
       return;
     }
 
-    const demoCode = generateDemoBookingCode();
-    const newBooking: TrialBooking = {
-      id: `tb-${Date.now()}`,
-      bookingCode: demoCode,
-      visitorName: visitorName.trim(),
-      mobile: mobile.trim(),
-      email: email.trim() || undefined,
-      fitnessGoal: fitnessGoal.trim() || undefined,
-      date,
-      slotId: selectedSlot.id,
-      slotLabel: `${selectedSlot.timeRange} (${selectedSlot.label})`,
-      feeAmount: 199,
-      paymentStatus: 'Pending Verification',
-      status: 'Pending Backend Verification',
-      assignedStaffId: 'staff-1',
-      assignedStaffName: 'Kavya Subramanian',
-      createdAt: new Date().toISOString(),
-    };
-
-    saveTrialBookings([newBooking, ...bookings]);
-    setCreatedBooking(newBooking);
-    setLookupCode(demoCode);
-    setLookupResult(newBooking);
-  };
-
-  const handleAiInterpret = () => {
-    const q = aiPrompt.toLowerCase();
-    if (q.includes('morning') || q.includes('6') || q.includes('7')) {
-      setAiSuggestedSlot(TRIAL_SLOTS_TEMPLATE[0]);
-    } else if (q.includes('ladies') || q.includes('9')) {
-      setAiSuggestedSlot(TRIAL_SLOTS_TEMPLATE[1]);
-    } else if (q.includes('afternoon') || q.includes('4') || q.includes('5')) {
-      setAiSuggestedSlot(TRIAL_SLOTS_TEMPLATE[3]);
-    } else {
-      setAiSuggestedSlot(TRIAL_SLOTS_TEMPLATE[4]);
+    setSubmitting(true);
+    try {
+      const result = await trialsApi.createBooking({
+        trial_slot_id: selectedSlotId,
+        full_name: visitorName.trim(),
+        mobile: mobile.trim(),
+        email: email.trim() || undefined,
+        fitness_goal: fitnessGoal.trim() || undefined,
+      });
+      setCreatedBooking(result);
+      await loadSlots();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to create booking. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleLookup = (e: React.FormEvent) => {
+  const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLookupMessage('');
-    const found = bookings.find(
-      (b) => b.bookingCode.toLowerCase() === lookupCode.trim().toLowerCase()
-    );
-    if (!found) {
-      setLookupResult(null);
-      setLookupMessage('No demonstration booking found with that code.');
-    } else {
-      setLookupResult(found);
+    setLookupError('');
+    setLookupNotice('');
+    setLookupResult(null);
+    setLookupLoading(true);
+    try {
+      const data = await trialsApi.lookupBooking(lookupRef.trim(), lookupMobile.trim());
+      setLookupResult(data);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Booking not found.');
+    } finally {
+      setLookupLoading(false);
     }
   };
 
-  const handleRescheduleDemo = () => {
-    if (!displayedLookup) return;
-    const updated: TrialBooking = {
-      ...displayedLookup,
-      date: rescheduleDate,
-      status: 'Rescheduled',
-    };
-    saveTrialBookings(bookings.map((b) => (b.id === updated.id ? updated : b)));
-    setLookupResult(updated);
-    setLookupMessage('Reschedule request saved in demo state (backend verification required in Phase 2).');
+  const handleReschedule = async () => {
+    if (!lookupResult || !rescheduleSlotId) return;
+    setLookupLoading(true);
+    setLookupError('');
+    setLookupNotice('');
+    try {
+      const updated = await trialsApi.rescheduleBooking(
+        lookupResult.booking_reference,
+        lookupMobile.trim(),
+        rescheduleSlotId
+      );
+      setLookupResult(updated);
+      setLookupNotice(updated.message);
+      await loadSlots();
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Unable to reschedule booking.');
+    } finally {
+      setLookupLoading(false);
+    }
   };
 
-  const handleCancelDemo = () => {
-    if (!displayedLookup) return;
-    const updated: TrialBooking = {
-      ...displayedLookup,
-      status: 'Cancelled',
-      paymentStatus: 'Refund Eligible',
-    };
-    saveTrialBookings(bookings.map((b) => (b.id === updated.id ? updated : b)));
-    setLookupResult(updated);
-    setLookupMessage('Cancellation request saved in demo state. Refund eligibility verified by backend.');
+  const handleCancel = async () => {
+    if (!lookupResult) return;
+    setLookupLoading(true);
+    setLookupError('');
+    setLookupNotice('');
+    try {
+      const updated = await trialsApi.cancelBooking(
+        lookupResult.booking_reference,
+        lookupMobile.trim()
+      );
+      setLookupResult(updated);
+      setLookupNotice(updated.message);
+      await loadSlots();
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Unable to cancel booking.');
+    } finally {
+      setLookupLoading(false);
+    }
   };
 
   return (
     <PublicShell>
-      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-400">
-            Single-Day Trial Pass • ₹199
+      <div className="mx-auto max-w-4xl px-4 py-12 sm:px-6">
+        <div className="mb-8 text-center">
+          <p className="font-mono text-xs uppercase tracking-widest text-orange-400">
+            ₹199 Guided Trial Session
           </p>
-          <h1 className="mt-2 font-display text-4xl font-extrabold uppercase text-white sm:text-5xl">
-            Book Your Trial Visit
+          <h1 className="mt-2 font-display text-3xl font-extrabold uppercase text-white sm:text-4xl">
+            Book Your Trial Slot
           </h1>
-          <p className="mt-3 text-sm text-zinc-400">
-            Experience the strength floor, cardio deck, or ladies-only studio before committing.
-            Demonstration UI only — no real payment is processed and no booking is confirmed without
-            future backend verification.
+          <p className="mt-2 text-sm text-zinc-400">
+            Reschedule or cancel up to 2 hours before your slot. Paid cancellations more than 24
+            hours in advance qualify for a refund request.
           </p>
         </div>
 
-        {/* Policies */}
-        <div className="mt-6 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4 text-xs text-zinc-300">
-            <strong className="text-orange-400">2-Hour Policy:</strong> Rescheduling and cancellation
-            are permitted up to 2 hours before the trial slot.
-          </div>
-          <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4 text-xs text-zinc-300">
-            <strong className="text-orange-400">24-Hour Refund:</strong> Cancellation more than 24
-            hours before the slot is eligible for a refund.
-          </div>
-          <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4 text-xs text-zinc-300">
-            <strong className="text-lime-400">₹199 Adjustment:</strong> Adjusted against your
-            membership fee if you join within 7 days.
-          </div>
-        </div>
-
-        {/* Tabs */}
-        <div className="mt-8 flex flex-wrap gap-2 border-b border-zinc-800 pb-3">
+        <div className="mb-6 flex justify-center gap-2">
           <button
             type="button"
             onClick={() => setTab('book')}
             className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${
               tab === 'book'
                 ? 'bg-orange-500 text-zinc-950'
-                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
+                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-orange-500/50'
             }`}
           >
-            Standard Booking
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('conversational')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition ${
-              tab === 'conversational'
-                ? 'bg-orange-500 text-zinc-950'
-                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
-            }`}
-          >
-            <Sparkles className="h-4 w-4" /> AI Conversational Booking (Demo)
+            <Calendar className="mr-1.5 inline h-4 w-4" /> Book Trial Slot
           </button>
           <button
             type="button"
             onClick={() => setTab('lookup')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition ${
+            className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${
               tab === 'lookup'
                 ? 'bg-orange-500 text-zinc-950'
-                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
+                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-orange-500/50'
             }`}
           >
-            <Search className="h-4 w-4" /> Lookup / Reschedule / Cancel
+            <Search className="mr-1.5 inline h-4 w-4" /> Manage Booking
           </button>
         </div>
 
-        {tab === 'book' && (
-          <div className="mt-8 grid gap-8 lg:grid-cols-5">
-            <form
-              onSubmit={handleConfirmDemo}
-              className="space-y-6 rounded-2xl border border-zinc-800 bg-[#121216] p-6 lg:col-span-3"
-            >
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-zinc-200">
-                  1. Select Trial Date
-                </label>
-                <div className="relative">
-                  <Calendar className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-zinc-500" />
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pr-3 pl-10 text-sm text-white focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
-              </div>
+        {tab === 'book' ? (
+          <div className="space-y-6 rounded-2xl border border-zinc-800 bg-[#121216] p-6 sm:p-8">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-white">Available Time Slots</h2>
+              <button
+                type="button"
+                onClick={loadSlots}
+                disabled={slotsLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-orange-500/60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${slotsLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
 
-              <div>
-                <label className="mb-2 block text-sm font-medium text-zinc-200">
-                  2. Choose Available Slot (Demo Capacity)
-                </label>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {slots.map((slot) => {
-                    const active = slot.id === selectedSlotId;
-                    const full = slot.remaining <= 0;
-                    return (
-                      <button
-                        key={slot.id}
-                        type="button"
-                        disabled={full}
-                        onClick={() => setSelectedSlotId(slot.id)}
-                        className={`rounded-xl border p-3.5 text-left transition ${
-                          full
-                            ? 'cursor-not-allowed border-zinc-800/60 bg-zinc-950/40 opacity-50'
-                            : active
-                            ? 'border-orange-500 bg-orange-500/10'
-                            : 'border-zinc-800 bg-zinc-950 hover:border-zinc-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-white">{slot.timeRange}</span>
-                          {full ? (
-                            <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
-                              Full
-                            </span>
-                          ) : slot.isPeak ? (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                              Peak
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-1 text-xs text-zinc-400">{slot.label}</p>
-                        <p className={`mt-2 inline-flex items-center gap-1 text-[11px] ${full ? 'text-red-400' : 'text-lime-400'}`}>
-                          <Users className="h-3 w-3" /> {slot.remaining} of {slot.capacity} spots left (demo)
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+            {slotsError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {slotsError}
               </div>
+            )}
 
+            {slotsLoading ? (
+              <div className="flex items-center justify-center py-8 text-sm text-zinc-400">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-orange-500" />
+                Loading live trial slots...
+              </div>
+            ) : slots.length === 0 ? (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-6 text-center text-sm text-zinc-400">
+                No upcoming trial slots are published yet. Please check back later or contact the
+                gym directly.
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {slots.map((slot) => {
+                  const full = slot.remaining_capacity <= 0;
+                  const active = selectedSlotId === slot.id;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      disabled={full}
+                      onClick={() => setSelectedSlotId(slot.id)}
+                      className={`rounded-xl border p-3.5 text-left transition ${
+                        full
+                          ? 'cursor-not-allowed border-zinc-800 bg-zinc-950/60 opacity-50'
+                          : active
+                          ? 'border-orange-500 bg-orange-500/10'
+                          : 'border-zinc-800 bg-zinc-950 hover:border-zinc-700'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-orange-400">{slot.slot_date}</p>
+                      <p className="mt-1 flex items-center gap-1.5 text-sm font-bold text-white">
+                        <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                        {slot.start_time} – {slot.end_time}
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-400">
+                        {full ? 'Full' : `${slot.remaining_capacity} of ${slot.capacity} left`}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <form onSubmit={handleBook} className="space-y-4 border-t border-zinc-800 pt-6">
               <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-zinc-200">
-                    3. Visitor Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={visitorName}
-                    onChange={(e) => setVisitorName(e.target.value)}
-                    placeholder="Full name"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-zinc-200">
-                    4. Mobile Number (10 digits) *
-                  </label>
-                  <input
-                    type="tel"
-                    maxLength={10}
-                    value={mobile}
-                    onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                    placeholder="9840123456"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-zinc-200">
-                    5. Email Address (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-zinc-200">
-                    6. Fitness Goal (Optional)
-                  </label>
-                  <select
-                    value={fitnessGoal}
-                    onChange={(e) => setFitnessGoal(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
-                  >
-                    <option value="">Select goal (optional)</option>
-                    <option value="Weight loss">Weight loss</option>
-                    <option value="Muscle gain">Muscle gain</option>
-                    <option value="General fitness">General fitness</option>
-                    <option value="Sport">Sport conditioning</option>
-                  </select>
-                </div>
+                <input
+                  required
+                  value={visitorName}
+                  onChange={(e) => setVisitorName(e.target.value)}
+                  placeholder="Full name"
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+                />
+                <input
+                  required
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  placeholder="10-digit Indian mobile"
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+                />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Email (optional)"
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+                />
+                <input
+                  value={fitnessGoal}
+                  onChange={(e) => setFitnessGoal(e.target.value)}
+                  placeholder="Fitness goal (optional)"
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+                />
               </div>
 
-              {error && <p className="text-xs text-red-400">{error}</p>}
+              {formError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300"
+                >
+                  {formError}
+                </p>
+              )}
+
+              {paymentMessage && (
+                <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-200">
+                  {paymentMessage}
+                </p>
+              )}
+
+              {createdBooking && (
+                <div
+                  role="status"
+                  className={`space-y-2 rounded-xl border p-4 text-sm ${
+                    createdBooking.payment_status === 'PAID'
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-100'
+                  }`}
+                >
+                  <p className="flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="h-4 w-4" /> Slot Reserved — {createdBooking.booking_reference}
+                  </p>
+                  <p className="text-xs">{createdBooking.message}</p>
+                  <p className="font-mono text-xs">
+                    Status: {createdBooking.booking_status} • Payment: {createdBooking.payment_status} • Fee: ₹{createdBooking.amount}
+                  </p>
+                  {createdBooking.payment_status !== 'PAID' &&
+                    createdBooking.booking_status !== 'CANCELLED' && (
+                      <button
+                        type="button"
+                        disabled={paying}
+                        onClick={() =>
+                          handlePayRazorpay(
+                            createdBooking.booking_reference,
+                            mobile.trim(),
+                            setCreatedBooking,
+                            setFormError
+                          )
+                        }
+                        className="mt-2 inline-flex items-center gap-2 rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
+                      >
+                        {paying ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CreditCard className="h-3.5 w-3.5" />
+                        )}
+                        {paying ? 'Opening Razorpay...' : 'Pay ₹199 (Test Mode)'}
+                      </button>
+                    )}
+                </div>
+              )}
 
               <button
                 type="submit"
-                className="w-full rounded-lg bg-orange-500 px-5 py-3 text-sm font-bold text-zinc-950 transition hover:bg-orange-400"
+                disabled={submitting || slots.length === 0 || !selectedSlotId}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-3 text-sm font-bold text-zinc-950 transition hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Confirm Trial Request (Demo — No Payment Charged)
+                {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
+                {submitting ? 'Reserving Slot...' : 'Reserve Trial Slot (₹199)'}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-6 rounded-2xl border border-zinc-800 bg-[#121216] p-6 sm:p-8">
+            <form onSubmit={handleLookup} className="grid gap-3 sm:grid-cols-3">
+              <input
+                required
+                value={lookupRef}
+                onChange={(e) => setLookupRef(e.target.value)}
+                placeholder="Booking Ref (e.g. FZ-TR-XXXXXX)"
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+              />
+              <input
+                required
+                value={lookupMobile}
+                onChange={(e) => setLookupMobile(e.target.value)}
+                placeholder="Registered Mobile"
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={lookupLoading}
+                className="rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-bold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
+              >
+                {lookupLoading ? 'Checking...' : 'Find Booking'}
               </button>
             </form>
 
-            {/* Summary & Payment Placeholder */}
-            <div className="space-y-5 lg:col-span-2">
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-                <h2 className="font-display text-2xl font-bold uppercase text-white">
-                  Booking Summary
-                </h2>
-                <div className="mt-4 space-y-2.5 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Date</span>
-                    <span className="text-white">{date}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Time Slot</span>
-                    <span className="text-white">{selectedSlot.timeRange}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Category</span>
-                    <span className="text-white">{selectedSlot.label}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-zinc-800 pt-3">
-                    <span className="font-semibold text-white">Trial Pass Fee</span>
-                    <span className="font-display text-2xl font-extrabold text-orange-400">
-                      ₹199
-                    </span>
-                  </div>
-                </div>
-
-                {/* Payment Placeholder */}
-                <div className="mt-5 rounded-xl border border-dashed border-zinc-700 bg-zinc-950 p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                    <CreditCard className="h-4 w-4 text-orange-400" />
-                    Payment Checkout Placeholder
-                  </div>
-                  <p className="mt-1.5 text-xs text-zinc-500">
-                    No real payment gateway is connected in Phase 1. Do not enter card or UPI details.
-                    Backend verification will happen in Phase 2.
-                  </p>
-                </div>
-              </div>
-
-              {createdBooking && (
-                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-sm">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-                    <div>
-                      <p className="font-bold text-amber-300">
-                        Pending Backend Verification (Demo)
-                      </p>
-                      <p className="mt-1 text-xs text-amber-100/90">
-                        This booking is NOT confirmed or paid. In Phase 2, FastAPI will verify slot
-                        availability and ₹199 payment before confirming.
-                      </p>
-                      <div className="mt-3 rounded-lg bg-zinc-950/80 px-3 py-2 font-mono text-xs text-white">
-                        Demo Code: <span className="text-orange-400">{createdBooking.bookingCode}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {tab === 'conversational' && (
-          <div className="mt-8 rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-            <div className="flex items-center gap-2 text-orange-400">
-              <Sparkles className="h-5 w-5" />
-              <h2 className="text-lg font-bold text-white">
-                AI Feature 2 — Conversational Trial Booking (Demo)
-              </h2>
-            </div>
-            <p className="mt-1 text-sm text-zinc-400">
-              Describe your preferred date and time in natural language. The UI shows a suggested demo
-              slot and requires explicit confirmation.
-            </p>
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <input
-                type="text"
-                value={aiPrompt}
-                onChange={(e) => setAiPrompt(e.target.value)}
-                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
-                placeholder="e.g., Tomorrow evening around 6:30 PM"
-              />
-              <button
-                type="button"
-                onClick={handleAiInterpret}
-                className="rounded-lg bg-orange-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-orange-400"
+            {lookupError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300"
               >
-                Find Demo Slot
-              </button>
-            </div>
-
-            <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Suggested Demo Slot
+                {lookupError}
               </p>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-base font-bold text-white">
-                    {aiSuggestedSlot.timeRange} — {aiSuggestedSlot.label}
-                  </p>
-                  <p className="text-xs text-lime-400">
-                    {aiSuggestedSlot.remaining} spots remaining (demo data)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedSlotId(aiSuggestedSlot.id);
-                    setTab('book');
-                  }}
-                  className="rounded-lg border border-orange-500/60 bg-orange-500/10 px-4 py-2 text-xs font-semibold text-orange-300 hover:bg-orange-500/20"
-                >
-                  Continue to Summary & Confirm →
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'lookup' && (
-          <div className="mt-8 grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-              <h2 className="text-lg font-bold text-white">Booking Lookup</h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                Try sample code <span className="font-mono text-orange-400">DEMO-TR-8K4M2P</span> or
-                a code you just created.
+            )}
+            {lookupNotice && (
+              <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+                {lookupNotice}
               </p>
-              <form onSubmit={handleLookup} className="mt-4 flex gap-2">
-                <input
-                  type="text"
-                  value={lookupCode}
-                  onChange={(e) => setLookupCode(e.target.value)}
-                  placeholder="DEMO-TR-XXXXXX"
-                  className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm text-white focus:border-orange-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-orange-400"
-                >
-                  Search
-                </button>
-              </form>
-              {lookupMessage && (
-                <p className="mt-3 text-xs text-amber-300">{lookupMessage}</p>
-              )}
-            </div>
+            )}
 
-            {displayedLookup && (
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-sm font-bold text-orange-400">
-                    {displayedLookup.bookingCode}
-                  </span>
-                  <span className="rounded-full bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200">
-                    {displayedLookup.status}
+            {lookupResult && (
+              <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-display text-lg font-bold text-white">
+                    {lookupResult.booking_reference}
+                  </p>
+                  <span className="rounded-full border border-orange-500/30 bg-orange-500/15 px-3 py-0.5 text-xs font-semibold text-orange-300">
+                    {lookupResult.booking_status}
                   </span>
                 </div>
-                <div className="grid gap-2 text-sm text-zinc-300">
-                  <p><span className="text-zinc-500">Visitor:</span> {displayedLookup.visitorName}</p>
-                  <p><span className="text-zinc-500">Mobile:</span> {displayedLookup.mobile}</p>
-                  <p className="flex items-center gap-1.5">
-                    <Clock className="h-4 w-4 text-orange-400" />
-                    {displayedLookup.date} • {displayedLookup.slotLabel}
-                  </p>
-                  <p>
-                    <span className="text-zinc-500">Payment Status:</span>{' '}
-                    <span className="text-amber-300">{displayedLookup.paymentStatus}</span>
-                  </p>
-                </div>
+                <p className="text-xs text-zinc-400">
+                  Slot: {lookupResult.slot_date} ({lookupResult.start_time} – {lookupResult.end_time}) • Payment:{' '}
+                  {lookupResult.payment_status} • Fee: ₹{lookupResult.amount}
+                </p>
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-4">
-                  <input
-                    type="date"
-                    value={rescheduleDate}
-                    onChange={(e) => setRescheduleDate(e.target.value)}
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleRescheduleDemo}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-white hover:border-orange-500"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> Reschedule (Demo)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCancelDemo}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20"
-                  >
-                    <XCircle className="h-3.5 w-3.5" /> Cancel (Demo)
-                  </button>
-                </div>
+                {lookupResult.booking_status !== 'CANCELLED' &&
+                  lookupResult.booking_status !== 'COMPLETED' && (
+                    <div className="space-y-3 border-t border-zinc-800 pt-3">
+                      {lookupResult.payment_status !== 'PAID' && (
+                        <button
+                          type="button"
+                          disabled={paying}
+                          onClick={() =>
+                            handlePayRazorpay(
+                              lookupResult.booking_reference,
+                              lookupMobile.trim(),
+                              setLookupResult,
+                              setLookupError
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
+                        >
+                          <CreditCard className="h-3.5 w-3.5" />
+                          {paying ? 'Opening Razorpay...' : 'Pay ₹199 (Test Mode)'}
+                        </button>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        <select
+                          value={rescheduleSlotId}
+                          onChange={(e) => setRescheduleSlotId(e.target.value)}
+                          className="flex-1 rounded-lg border border-zinc-700 bg-[#121216] px-3 py-2 text-xs text-white"
+                        >
+                          <option value="">Select a new slot to reschedule...</option>
+                          {slots
+                            .filter((s) => s.remaining_capacity > 0)
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.slot_date} • {s.start_time}–{s.end_time} ({s.remaining_capacity} left)
+                              </option>
+                            ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={lookupLoading || !rescheduleSlotId}
+                          onClick={handleReschedule}
+                          className="rounded-lg border border-orange-500/40 bg-orange-500/15 px-3 py-2 text-xs font-semibold text-orange-300 hover:bg-orange-500/25 disabled:opacity-50"
+                        >
+                          Reschedule
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={lookupLoading}
+                        onClick={handleCancel}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" /> Cancel Booking
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
           </div>
         )}
-      </section>
+      </div>
     </PublicShell>
   );
 }

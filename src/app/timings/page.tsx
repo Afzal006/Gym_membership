@@ -1,93 +1,74 @@
-import { Clock, CalendarDays, Users } from 'lucide-react';
+'use client';
+
+import React from 'react';
+import { AlertCircle, Clock, Loader2 } from 'lucide-react';
 import { PublicShell } from '@/components/layout/PublicShell';
-import { BATCH_TIMINGS, TIMINGS } from '@/data/gym';
+import { CmsGymSetting, publicCmsApi } from '@/lib/cmsApi';
 
 export default function TimingsPage() {
+  const [settings, setSettings] = React.useState<CmsGymSetting[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const data = await publicCmsApi.getSettings();
+        if (active) setSettings(data);
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load gym timings.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const timings = settings.find((s) => s.setting_key === 'timings')?.setting_value || null;
+
   return (
     <PublicShell>
-      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-400">
-            Operating Hours
-          </p>
-          <h1 className="mt-2 font-display text-4xl font-extrabold uppercase text-white sm:text-5xl">
-            Timings & Daily Batches
+      <div className="mx-auto max-w-3xl px-4 py-14 sm:px-6">
+        <div className="mb-10 text-center">
+          <p className="font-mono text-xs uppercase tracking-widest text-orange-400">Opening Hours</p>
+          <h1 className="mt-2 font-display text-3xl font-extrabold uppercase text-white sm:text-4xl">
+            Gym Timings
           </h1>
-          <p className="mt-3 text-sm text-zinc-400 sm:text-base">
-            Flexible weekday, weekend, and holiday hours plus coach-led strength, fat-loss, teen, and
-            ladies-only batches.
-          </p>
         </div>
 
-        <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {TIMINGS.map((t) => (
-            <div key={t.id} className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-              <div className="flex items-center gap-2 text-orange-400">
-                <Clock className="h-4 w-4" />
-                <span className="text-xs font-semibold uppercase tracking-wider">{t.label}</span>
-              </div>
-              <p className="mt-3 text-sm font-medium text-zinc-300">{t.days}</p>
-              <p className="mt-1 font-display text-2xl font-bold text-white">
-                {t.hours}
-              </p>
-              {t.notes && <p className="mt-3 text-xs leading-relaxed text-zinc-500">{t.notes}</p>}
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-14">
-          <div className="flex items-center gap-2">
-            <CalendarDays className="h-5 w-5 text-orange-400" />
-            <h2 className="font-display text-3xl font-bold uppercase text-white">
-              Available Batch Timings
-            </h2>
+        {error && (
+          <div role="alert" className="mb-6 flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+            <AlertCircle className="h-4 w-4 shrink-0" /> {error}
           </div>
+        )}
 
-          <div className="mt-6 overflow-x-auto rounded-2xl border border-zinc-800 bg-[#121216]">
-            <table className="w-full min-w-[680px] text-left text-sm">
-              <thead className="border-b border-zinc-800 bg-zinc-950/70 text-xs uppercase tracking-wider text-zinc-400">
-                <tr>
-                  <th className="px-5 py-3.5">Batch Name</th>
-                  <th className="px-5 py-3.5">Time</th>
-                  <th className="px-5 py-3.5">Days</th>
-                  <th className="px-5 py-3.5">Audience</th>
-                  <th className="px-5 py-3.5">Lead Coach</th>
-                  <th className="px-5 py-3.5">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/80">
-                {BATCH_TIMINGS.map((b) => (
-                  <tr key={b.id} className="hover:bg-zinc-900/40">
-                    <td className="px-5 py-4 font-semibold text-white">{b.name}</td>
-                    <td className="px-5 py-4 text-zinc-300">{b.timeRange}</td>
-                    <td className="px-5 py-4 text-zinc-400">{b.days}</td>
-                    <td className="px-5 py-4">
-                      <span className="inline-flex items-center gap-1 text-zinc-300">
-                        <Users className="h-3.5 w-3.5 text-orange-400" />
-                        {b.audience}
-                      </span>
-                    </td>
-                    <td className="px-5 py-4 text-zinc-300">{b.trainerHint}</td>
-                    <td className="px-5 py-4">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          b.status === 'Open'
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : b.status === 'Limited Seats'
-                            ? 'bg-amber-500/15 text-amber-300'
-                            : 'bg-red-500/15 text-red-300'
-                        }`}
-                      >
-                        {b.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-sm text-zinc-400">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin text-orange-500" /> Loading timings...
           </div>
-        </div>
-      </section>
+        ) : !timings ? (
+          <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-10 text-center text-sm text-zinc-400">
+            Gym timings have not been published in CMS settings yet.
+          </div>
+        ) : (
+          <div className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-6">
+            {Object.entries(timings)
+              .filter(([k]) => k !== 'is_demo')
+              .map(([key, val]) => (
+                <div key={key} className="flex items-center justify-between border-b border-zinc-800 pb-3 last:border-0 last:pb-0">
+                  <span className="flex items-center gap-2 text-sm font-semibold capitalize text-white">
+                    <Clock className="h-4 w-4 text-orange-400" /> {key.replace(/_/g, ' ')}
+                  </span>
+                  <span className="text-sm text-zinc-300">{String(val)}</span>
+                </div>
+              ))}
+          </div>
+        )}
+      </div>
     </PublicShell>
   );
 }

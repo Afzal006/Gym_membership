@@ -2,221 +2,260 @@
 
 import React from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import {
-  BarChart,
-  Bar,
-  LineChart,
-  Line,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-} from 'recharts';
-import {
+  AlertCircle,
   BarChart3,
-  CalendarCheck,
-  Zap,
+  Calendar,
+  CheckCircle2,
   FileEdit,
   Images,
-  IndianRupee,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
-  MessageSquare,
-  Settings,
-  ShieldCheck,
-  Sparkles,
-  Tag,
+  RefreshCw,
+  Search,
   UserCog,
+  UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
+import { AuthGuard } from '@/components/auth/AuthGuard';
 import { OwnerCmsPanel } from '@/components/owner/OwnerCmsPanel';
 import { OwnerImagesPanel } from '@/components/owner/OwnerImagesPanel';
-import { DEMO_AUTH_STORAGE_KEY, useSiteContent } from '@/lib/siteContentStore';
-import { useTrialBookings } from '@/lib/trialBookingStore';
-import { LeadStatus } from '@/types';
+import { OwnerTrialsPanel } from '@/components/owner/OwnerTrialsPanel';
+import { AuthProfile, signOutFromFitzone } from '@/lib/authSession';
 import {
-  ANALYTICS_DATA,
-  DEMO_PAYMENTS,
-  DEMO_USERS,
-  INITIAL_FOLLOW_UPS,
-  INITIAL_LEADS,
-  STAFF_PERFORMANCE,
-} from '@/data/crm';
-import { OWNER_AI_PRESETS } from '@/services/mock/aiService';
-import { Lead } from '@/types';
-import { formatCurrency } from '@/lib/utils';
+  ApiError,
+  ApiLeadStatus,
+  crmApi,
+  LeadSummary,
+  OwnerReportSummary,
+  StaffMember,
+} from '@/lib/crmApi';
 
-type OwnerSection =
-  | 'overview'
-  | 'leads'
-  | 'staff'
-  | 'cms'
-  | 'images'
-  | 'plans_offers'
-  | 'analytics'
-  | 'trials'
-  | 'followups'
-  | 'revenue'
-  | 'ai'
-  | 'settings';
+type OwnerSection = 'overview' | 'leads' | 'staff' | 'trials' | 'cms' | 'images';
 
-const LEAD_STATUSES: LeadStatus[] = [
-  'New',
-  'Contacted',
-  'Trial Booked',
-  'Trial Done',
-  'Joined',
-  'Lost',
+const LEAD_STATUSES: ApiLeadStatus[] = [
+  'NEW',
+  'CONTACTED',
+  'TRIAL_BOOKED',
+  'TRIAL_DONE',
+  'JOINED',
+  'LOST',
 ];
 
-export default function OwnerDashboardPage() {
+function OwnerDashboardContent({ profile }: { profile: AuthProfile }) {
   const router = useRouter();
-  const siteData = useSiteContent();
-  const allTrialBookings = useTrialBookings();
   const [section, setSection] = React.useState<OwnerSection>('overview');
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
 
-  const [leads, setLeads] = React.useState<Lead[]>(() => {
-    if (typeof window === 'undefined') return INITIAL_LEADS;
-    try {
-      const saved = window.localStorage.getItem('fitzone_owner_leads_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved) as Lead[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return INITIAL_LEADS;
+  const [leads, setLeads] = React.useState<LeadSummary[]>([]);
+  const [staff, setStaff] = React.useState<StaffMember[]>([]);
+  const [report, setReport] = React.useState<OwnerReportSummary | null>(null);
+
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+
+  const [search, setSearch] = React.useState('');
+  const [statusFilter, setStatusFilter] = React.useState('ALL');
+
+  const [inviteForm, setInviteForm] = React.useState({
+    full_name: '',
+    email: '',
+    phone: '',
+    employee_id: '',
+    designation: 'Front-desk Executive',
+    joining_date: new Date().toISOString().slice(0, 10),
   });
-  const [leadSearch, setLeadSearch] = React.useState('');
-  const [leadStatusFilter, setLeadStatusFilter] = React.useState('All');
 
-  // Owner AI Assistant state (Feature 6)
-  const [selectedPresetIdx, setSelectedPresetIdx] = React.useState(0);
-  const activePreset = OWNER_AI_PRESETS[selectedPresetIdx];
-
-  const staffUsers = DEMO_USERS.filter((u) => u.role === 'STAFF');
-
-  const persistLeads = (next: Lead[]) => {
-    setLeads(next);
-    try {
-      window.localStorage.setItem('fitzone_owner_leads_v1', JSON.stringify(next));
-    } catch {
-      // ignore storage errors
-    }
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 3500);
   };
 
-  const handleLogout = () => {
+  const handleSessionError = React.useCallback(
+    async (err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) {
+        await signOutFromFitzone();
+        router.replace('/login');
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Unable to load owner data from the API.');
+    },
+    [router]
+  );
+
+  const loadAll = React.useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      window.localStorage.removeItem(DEMO_AUTH_STORAGE_KEY);
-    } catch {
-      // ignore
+      const [leadsRes, staffRes, reportRes] = await Promise.all([
+        crmApi.listLeads(),
+        crmApi.listStaff(),
+        crmApi.getOwnerReportSummary(),
+      ]);
+      setLeads(leadsRes);
+      setStaff(staffRes);
+      setReport(reportRes);
+    } catch (err) {
+      await handleSessionError(err);
+    } finally {
+      setLoading(false);
     }
+  }, [handleSessionError]);
+
+  React.useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const [leadsRes, staffRes, reportRes] = await Promise.all([
+          crmApi.listLeads(),
+          crmApi.listStaff(),
+          crmApi.getOwnerReportSummary(),
+        ]);
+        if (!active) return;
+        setLeads(leadsRes);
+        setStaff(staffRes);
+        setReport(reportRes);
+      } catch (err) {
+        if (!active) return;
+        await handleSessionError(err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, [handleSessionError]);
+
+  const handleLogout = async () => {
+    await signOutFromFitzone();
     router.push('/login');
   };
 
-  const handleReassign = (leadId: string, staffId: string) => {
-    const staff = staffUsers.find((s) => s.id === staffId);
-    if (!staff) return;
-    persistLeads(
-      leads.map((l) =>
-        l.id === leadId
-          ? {
-              ...l,
-              assignedStaffId: staff.id,
-              assignedStaffName: staff.name,
-            }
-          : l
-      )
-    );
+  const handleAssignLead = async (leadId: string, staffProfileId: string) => {
+    if (!staffProfileId) return;
+    setSaving(true);
+    setError('');
+    try {
+      await crmApi.assignLead(leadId, staffProfileId);
+      await loadAll();
+      showNotice('Lead assignment updated.');
+    } catch (err) {
+      await handleSessionError(err);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleStatusChange = (leadId: string, status: LeadStatus) => {
-    persistLeads(leads.map((l) => (l.id === leadId ? { ...l, status } : l)));
+  const handleToggleStaff = async (member: StaffMember) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = member.is_active
+        ? await crmApi.deactivateStaff(member.staff_profile_id)
+        : await crmApi.activateStaff(member.staff_profile_id);
+      await loadAll();
+      showNotice(res.message);
+    } catch (err) {
+      await handleSessionError(err);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const filteredLeads = leads.filter((l) => {
+  const handleInviteStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      const created = await crmApi.inviteStaff({
+        ...inviteForm,
+        phone: inviteForm.phone || undefined,
+      });
+      setInviteForm({
+        full_name: '',
+        email: '',
+        phone: '',
+        employee_id: '',
+        designation: 'Front-desk Executive',
+        joining_date: new Date().toISOString().slice(0, 10),
+      });
+      await loadAll();
+      showNotice(`Invitation sent to ${created.email}.`);
+    } catch (err) {
+      await handleSessionError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const activeStaff = staff.filter((s) => s.is_active);
+  const filteredLeads = leads.filter((lead) => {
+    const q = search.toLowerCase();
     const matchSearch =
-      l.name.toLowerCase().includes(leadSearch.toLowerCase()) ||
-      l.mobile.includes(leadSearch) ||
-      l.assignedStaffName.toLowerCase().includes(leadSearch.toLowerCase());
-    const matchStatus = leadStatusFilter === 'All' || l.status === leadStatusFilter;
+      lead.customer.full_name.toLowerCase().includes(q) ||
+      lead.customer.phone.includes(q) ||
+      lead.message.toLowerCase().includes(q);
+    const matchStatus = statusFilter === 'ALL' || lead.status === statusFilter;
     return matchSearch && matchStatus;
   });
 
-  const totalRevenue = ANALYTICS_DATA.revenueMonthly.reduce((sum, m) => sum + m.total, 0);
-  const totalTrialRevenue = ANALYTICS_DATA.revenueMonthly.reduce(
-    (sum, m) => sum + m.trialRevenue,
-    0
-  );
-  const totalMembershipRevenue = ANALYTICS_DATA.revenueMonthly.reduce(
-    (sum, m) => sum + m.membershipRevenue,
-    0
-  );
-
-  const NAV: { id: OwnerSection; label: string; icon: React.ReactNode }[] = [
-    { id: 'overview', label: 'Business Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
-    { id: 'leads', label: 'All Enquiries', icon: <Users className="h-4 w-4" /> },
-    { id: 'staff', label: 'Staff Overview', icon: <UserCog className="h-4 w-4" /> },
-    { id: 'cms', label: 'Website Content', icon: <FileEdit className="h-4 w-4" /> },
-    { id: 'images', label: 'Website Images & Gallery', icon: <Images className="h-4 w-4" /> },
-    { id: 'plans_offers', label: 'Membership & Offers', icon: <Tag className="h-4 w-4" /> },
-    { id: 'analytics', label: 'Reports & Analytics', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'trials', label: 'Trial Management', icon: <CalendarCheck className="h-4 w-4" /> },
-    { id: 'followups', label: 'Follow-Up Messages', icon: <MessageSquare className="h-4 w-4" /> },
-    { id: 'revenue', label: 'Revenue (Owner Only)', icon: <IndianRupee className="h-4 w-4" /> },
-    { id: 'ai', label: 'Owner AI Assistant', icon: <Sparkles className="h-4 w-4" /> },
-    { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
+  const navItems: { key: OwnerSection; label: string; icon: React.ReactNode }[] = [
+    { key: 'overview', label: 'Overview & Pipeline', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { key: 'leads', label: 'All Enquiries', icon: <Users className="h-4 w-4" /> },
+    { key: 'staff', label: 'Staff Management', icon: <UserCog className="h-4 w-4" /> },
+    { key: 'trials', label: 'Trials & Slots', icon: <Calendar className="h-4 w-4" /> },
+    { key: 'cms', label: 'Website Content', icon: <FileEdit className="h-4 w-4" /> },
+    { key: 'images', label: 'Images & Gallery', icon: <Images className="h-4 w-4" /> },
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#09090b] text-zinc-100">
-      {/* Sidebar */}
+    <div className="flex min-h-screen bg-[#0B0B0D] text-zinc-100">
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-zinc-800 bg-[#0d0d11] transition-transform lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-zinc-800 bg-[#121216] transition-transform lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-zinc-800 px-5">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+          <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-500 text-zinc-950">
               <Zap className="h-4 w-4 fill-zinc-950" />
             </div>
             <div>
-              <p className="font-display text-lg font-extrabold leading-none text-white">
-                OWNER ADMIN
+              <p className="font-display text-sm font-extrabold uppercase text-white">FITZONE</p>
+              <p className="text-[10px] uppercase tracking-wider text-orange-400">
+                Gym Owner / Admin
               </p>
-              <p className="text-[10px] text-zinc-400">Admin + Sales Control</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             className="text-zinc-400 lg:hidden"
+            aria-label="Close sidebar"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {NAV.map((item) => (
+        <nav className="flex-1 space-y-1 p-3 text-sm">
+          {navItems.map((item) => (
             <button
-              key={item.id}
+              key={item.key}
               type="button"
               onClick={() => {
-                setSection(item.id);
+                setSection(item.key);
                 setSidebarOpen(false);
               }}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                section === item.id
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 font-medium transition ${
+                section === item.key
                   ? 'bg-orange-500/15 text-orange-400'
                   : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
               }`}
@@ -225,492 +264,325 @@ export default function OwnerDashboardPage() {
               {item.label}
             </button>
           ))}
+          <p className="px-3 pt-4 text-[11px] text-zinc-500">
+            Signed in as <strong className="text-zinc-300">{profile.full_name}</strong>
+          </p>
+          <p className="px-3 text-[11px] text-zinc-500">Role: {profile.role}</p>
         </nav>
 
-        <div className="border-t border-zinc-800 p-4 text-xs">
-          <p className="font-semibold text-white">Aravind Natarajan</p>
-          <p className="text-zinc-500">Owner Role • Full Access</p>
+        <div className="border-t border-zinc-800 p-3">
           <button
             type="button"
             onClick={handleLogout}
-            className="mt-3 inline-flex items-center gap-1.5 text-zinc-400 hover:text-orange-400"
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-zinc-400 transition hover:bg-zinc-900 hover:text-white"
           >
-            <LogOut className="h-3.5 w-3.5" /> Logout
+            <LogOut className="h-4 w-4" /> Sign Out
           </button>
         </div>
       </aside>
 
-      {/* Main */}
-      <div className="flex-1 overflow-x-hidden">
-        <header className="flex h-16 items-center justify-between border-b border-zinc-800 bg-[#0d0d11]/80 px-4 sm:px-6">
+      <div className="flex flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-zinc-800 bg-[#121216] px-5 py-3.5">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="rounded-lg border border-zinc-800 p-1.5 text-zinc-300 lg:hidden"
+              className="text-zinc-400 lg:hidden"
+              aria-label="Open sidebar"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-2xl font-bold uppercase text-white">
-              {NAV.find((n) => n.id === section)?.label}
+            <h1 className="font-display text-lg font-extrabold uppercase text-white">
+              Owner Console
             </h1>
           </div>
-          <span className="rounded-full border border-lime-400/30 bg-lime-400/10 px-3 py-1 text-xs font-medium text-lime-300">
-            6-Month Demo Analytics
-          </span>
+          <button
+            type="button"
+            onClick={loadAll}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-orange-500/60 hover:text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
         </header>
 
-        <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-          {section === 'overview' && (
-            <>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {[
-                  { label: 'Total Enquiries (Demo)', value: '250', sub: 'Last 6 months' },
-                  { label: 'Trials Booked (Live)', value: String(allTrialBookings.length), sub: 'Synced from localStorage' },
-                  { label: 'Overdue Follow-ups', value: String(leads.filter((l) => l.isOverdue).length), sub: 'Needs attention' },
-                  { label: '6-Month Demo Revenue', value: formatCurrency(totalRevenue), sub: 'Owner-only view' },
-                ].map((k) => (
-                  <div key={k.label} className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                    <p className="text-xs text-zinc-400">{k.label}</p>
-                    <p className="mt-1 font-display text-3xl font-extrabold text-white">
-                      {k.value}
-                    </p>
-                    <p className="mt-1 text-[11px] text-orange-400">{k.sub}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <h2 className="mb-4 text-sm font-bold uppercase text-zinc-300">
-                    Weekly Enquiries & Joined Members
-                  </h2>
-                  <div className="h-64">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={ANALYTICS_DATA.weeklyEnquiries}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                        <XAxis dataKey="week" stroke="#71717a" fontSize={12} />
-                        <YAxis stroke="#71717a" fontSize={12} />
-                        <Tooltip contentStyle={{ background: '#121216', border: '1px solid #27272a' }} />
-                        <Line type="monotone" dataKey="enquiries" stroke="#f97316" strokeWidth={2.5} />
-                        <Line type="monotone" dataKey="joined" stroke="#a3e635" strokeWidth={2.5} />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <h2 className="mb-4 text-sm font-bold uppercase text-zinc-300">
-                    Lead Priority Distribution
-                  </h2>
-                  <div className="h-64">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={ANALYTICS_DATA.priorityDistribution}
-                          dataKey="value"
-                          nameKey="name"
-                          innerRadius={55}
-                          outerRadius={85}
-                          paddingAngle={4}
-                        >
-                          {ANALYTICS_DATA.priorityDistribution.map((entry) => (
-                            <Cell key={entry.name} fill={entry.fill} />
-                          ))}
-                        </Pie>
-                        <Tooltip contentStyle={{ background: '#121216', border: '1px solid #27272a' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              </div>
-            </>
+        <main className="flex-1 space-y-6 p-5 sm:p-6">
+          {notice && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {notice}
+            </div>
           )}
 
-          {section === 'leads' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-3">
-                <input
-                  type="text"
-                  value={leadSearch}
-                  onChange={(e) => setLeadSearch(e.target.value)}
-                  placeholder="Search all leads by name, mobile, or staff..."
-                  className="w-full max-w-md rounded-lg border border-zinc-700 bg-[#121216] px-4 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
-                />
-                <select
-                  value={leadStatusFilter}
-                  onChange={(e) => setLeadStatusFilter(e.target.value)}
-                  className="rounded-lg border border-zinc-700 bg-[#121216] px-3 py-2 text-sm text-white"
-                >
-                  <option value="All">All Statuses</option>
+          {error && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
+
+          {loading ? (
+            <div className="flex items-center justify-center rounded-xl border border-zinc-800 bg-[#121216] p-12 text-sm text-zinc-400">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-orange-500" />
+              Loading live owner metrics...
+            </div>
+          ) : section === 'overview' ? (
+            <div className="space-y-6">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4">
+                  <p className="text-xs text-zinc-400">Total Enquiries</p>
+                  <p className="mt-1 font-display text-3xl font-extrabold text-white">
+                    {report?.total_enquiries ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4">
+                  <p className="text-xs text-zinc-400">Unique Customers</p>
+                  <p className="mt-1 font-display text-3xl font-extrabold text-orange-400">
+                    {report?.total_customers ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4">
+                  <p className="text-xs text-zinc-400">Unassigned Leads</p>
+                  <p className="mt-1 font-display text-3xl font-extrabold text-amber-400">
+                    {report?.unassigned_enquiries ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-[#121216] p-4">
+                  <p className="text-xs text-zinc-400">Active Staff</p>
+                  <p className="mt-1 font-display text-3xl font-extrabold text-emerald-400">
+                    {report?.active_staff_count ?? 0}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-[#121216] p-5">
+                <h2 className="flex items-center gap-2 font-display text-lg font-bold text-white">
+                  <BarChart3 className="h-5 w-5 text-orange-400" /> Lead Pipeline Summary
+                </h2>
+                <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
                   {LEAD_STATUSES.map((st) => (
-                    <option key={st} value={st}>{st}</option>
+                    <div
+                      key={st}
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-center"
+                    >
+                      <p className="text-[11px] font-medium text-zinc-400">{st}</p>
+                      <p className="mt-1 font-display text-2xl font-bold text-white">
+                        {report?.by_status?.[st] ?? 0}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : section === 'leads' ? (
+            <div className="space-y-4">
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search all enquiries..."
+                    className="w-full rounded-lg border border-zinc-800 bg-[#121216] py-2 pr-3 pl-9 text-sm text-white focus:border-orange-500 focus:outline-none"
+                  />
+                </div>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="rounded-lg border border-zinc-800 bg-[#121216] px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                >
+                  <option value="ALL">All Statuses</option>
+                  {LEAD_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
                   ))}
                 </select>
               </div>
-              <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#121216]">
-                <table className="w-full min-w-[860px] text-left text-sm">
-                  <thead className="border-b border-zinc-800 bg-zinc-950/70 text-xs uppercase text-zinc-400">
-                    <tr>
-                      <th className="px-4 py-3">Lead</th>
-                      <th className="px-4 py-3">Goal / Source</th>
-                      <th className="px-4 py-3">Priority</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Assigned Staff (Reassign)</th>
-                      <th className="px-4 py-3">Next Follow-Up</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800">
-                    {filteredLeads.map((l) => (
-                      <tr key={l.id}>
-                        <td className="px-4 py-3">
-                          <p className="font-semibold text-white">{l.name}</p>
-                          <p className="font-mono text-xs text-zinc-400">{l.mobile}</p>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-zinc-300">
-                          {l.fitnessGoal} • {l.source}
-                        </td>
-                        <td className="px-4 py-3 text-xs font-semibold text-orange-400">
-                          {l.priority}
-                        </td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={l.status}
-                            onChange={(e) =>
-                              handleStatusChange(l.id, e.target.value as LeadStatus)
-                            }
-                            className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-white"
-                          >
-                            {LEAD_STATUSES.map((st) => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={l.assignedStaffId}
-                            onChange={(e) => handleReassign(l.id, e.target.value)}
-                            className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-white"
-                          >
-                            {staffUsers.map((s) => (
-                              <option key={s.id} value={s.id}>{s.name}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-zinc-400">{l.nextFollowUpDate}</td>
+
+              {filteredLeads.length === 0 ? (
+                <div className="rounded-xl border border-zinc-800 bg-[#121216] p-10 text-center text-sm text-zinc-400">
+                  No enquiries found.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-[#121216]">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-zinc-800 bg-zinc-950 text-xs uppercase text-zinc-400">
+                      <tr>
+                        <th className="px-4 py-3">Customer</th>
+                        <th className="px-4 py-3">Message</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Assigned Staff</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800">
+                      {filteredLeads.map((lead) => (
+                        <tr key={lead.id}>
+                          <td className="px-4 py-3">
+                            <p className="font-semibold text-white">{lead.customer.full_name}</p>
+                            <p className="text-xs text-zinc-400">{lead.customer.phone}</p>
+                          </td>
+                          <td className="max-w-xs truncate px-4 py-3 text-xs text-zinc-300">
+                            {lead.message}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="rounded-full border border-orange-500/30 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-orange-300">
+                              {lead.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <select
+                              disabled={saving || activeStaff.length === 0}
+                              value={lead.assigned_staff_id || ''}
+                              onChange={(e) => handleAssignLead(lead.id, e.target.value)}
+                              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white focus:border-orange-500 focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="">Unassigned</option>
+                              {activeStaff.map((s) => (
+                                <option key={s.staff_profile_id} value={s.staff_profile_id}>
+                                  {s.full_name}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
-
-          {section === 'staff' && (
-            <div className="grid gap-6 md:grid-cols-2">
-              {STAFF_PERFORMANCE.map((s) => (
-                <div key={s.staffId} className="rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h2 className="text-lg font-bold text-white">{s.staffName}</h2>
-                      <p className="text-xs text-zinc-400">{s.title} • {s.email}</p>
-                    </div>
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
-                      Active
-                    </span>
+          ) : section === 'staff' ? (
+            <div className="grid gap-6 lg:grid-cols-12">
+              <div className="space-y-3 lg:col-span-7">
+                <h2 className="font-display text-lg font-bold text-white">
+                  Front-desk Staff ({staff.length})
+                </h2>
+                {staff.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-800 bg-[#121216] p-8 text-center text-sm text-zinc-400">
+                    No staff accounts yet. Invite a Front-desk Staff member on the right.
                   </div>
-                  <div className="mt-5 grid grid-cols-3 gap-3 text-center">
-                    <div className="rounded-xl bg-zinc-950 p-3">
-                      <p className="text-xl font-bold text-white">{s.assignedLeads}</p>
-                      <p className="text-[11px] text-zinc-500">Assigned</p>
+                ) : (
+                  staff.map((member) => (
+                    <div
+                      key={member.staff_profile_id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#121216] p-4"
+                    >
+                      <div>
+                        <p className="font-semibold text-white">{member.full_name}</p>
+                        <p className="text-xs text-zinc-400">
+                          {member.email} • {member.employee_id} • {member.designation}
+                        </p>
+                        <p className="mt-1 text-xs text-orange-300">
+                          Assigned leads: {member.assigned_enquiries_count}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleToggleStaff(member)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          member.is_active
+                            ? 'border border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                            : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                        } disabled:opacity-50`}
+                      >
+                        {member.is_active ? 'Deactivate' : 'Activate'}
+                      </button>
                     </div>
-                    <div className="rounded-xl bg-zinc-950 p-3">
-                      <p className="text-xl font-bold text-orange-400">{s.membersJoined}</p>
-                      <p className="text-[11px] text-zinc-500">Joined</p>
-                    </div>
-                    <div className="rounded-xl bg-zinc-950 p-3">
-                      <p className="text-xl font-bold text-lime-400">{s.conversionRate}%</p>
-                      <p className="text-[11px] text-zinc-500">Conversion</p>
-                    </div>
-                  </div>
-                  <p className="mt-4 text-xs text-zinc-400">
-                    Trials booked: {s.trialsBooked} • Overdue follow-ups:{' '}
-                    <span className={s.overdueFollowUps > 0 ? 'text-red-400 font-semibold' : 'text-emerald-400'}>
-                      {s.overdueFollowUps}
-                    </span>
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {section === 'analytics' && (
-            <div className="grid gap-6 lg:grid-cols-2">
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                <h2 className="mb-4 text-sm font-bold uppercase text-zinc-300">
-                  Enquiries & Conversions by Source
-                </h2>
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={ANALYTICS_DATA.enquiriesBySource}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                      <XAxis dataKey="source" stroke="#71717a" fontSize={11} />
-                      <YAxis stroke="#71717a" fontSize={12} />
-                      <Tooltip contentStyle={{ background: '#121216', border: '1px solid #27272a' }} />
-                      <Bar dataKey="enquiries" fill="#f97316" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="joined" fill="#a3e635" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                  ))
+                )}
               </div>
 
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                <h2 className="mb-4 text-sm font-bold uppercase text-zinc-300">
-                  Sales Pipeline Stages
-                </h2>
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={ANALYTICS_DATA.pipeline}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                      <XAxis dataKey="stage" stroke="#71717a" fontSize={11} />
-                      <YAxis stroke="#71717a" fontSize={12} />
-                      <Tooltip contentStyle={{ background: '#121216', border: '1px solid #27272a' }} />
-                      <Bar dataKey="count" fill="#38bdf8" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5 lg:col-span-2">
-                <h2 className="mb-3 text-sm font-bold uppercase text-zinc-300">
-                  Top Lost Lead Reasons (Trial Show-up Rate: {ANALYTICS_DATA.trialShowUpRate}%)
-                </h2>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                  {ANALYTICS_DATA.lostReasons.map((r) => (
-                    <div key={r.reason} className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-                      <p className="font-display text-2xl font-bold text-red-400">
-                        {r.count}
-                      </p>
-                      <p className="mt-1 text-xs text-zinc-400">{r.reason}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {section === 'trials' && (
-            <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#121216]">
-              <table className="w-full min-w-[720px] text-left text-sm">
-                <thead className="border-b border-zinc-800 bg-zinc-950/70 text-xs uppercase text-zinc-400">
-                  <tr>
-                    <th className="px-4 py-3">Code</th>
-                    <th className="px-4 py-3">Visitor</th>
-                    <th className="px-4 py-3">Date & Slot</th>
-                    <th className="px-4 py-3">Assigned Staff</th>
-                    <th className="px-4 py-3">Payment Status</th>
-                    <th className="px-4 py-3">Outcome</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800">
-                  {allTrialBookings.map((t) => (
-                    <tr key={t.id}>
-                      <td className="px-4 py-3 font-mono text-xs text-orange-400">{t.bookingCode}</td>
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-white">{t.visitorName}</p>
-                        <p className="text-xs text-zinc-400">{t.mobile}</p>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-zinc-300">{t.date} • {t.slotLabel}</td>
-                      <td className="px-4 py-3 text-xs text-zinc-300">{t.assignedStaffName}</td>
-                      <td className="px-4 py-3 text-xs text-amber-300">{t.paymentStatus}</td>
-                      <td className="px-4 py-3 text-xs text-zinc-200">{t.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {section === 'followups' && (
-            <div className="space-y-3">
-              {INITIAL_FOLLOW_UPS.map((m) => (
-                <div key={m.id} className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-white">
-                      {m.leadName} <span className="text-xs font-normal text-zinc-400">({m.language})</span>
-                    </p>
-                    <span className="rounded-full bg-zinc-800 px-3 py-1 text-xs font-semibold text-orange-300">
-                      {m.status}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-sm text-zinc-300">{m.content}</p>
-                  <p className="mt-2 text-xs text-zinc-500">Assigned Staff: {m.assignedStaffName}</p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {section === 'revenue' && (
-            <div className="space-y-6">
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <p className="text-xs text-zinc-400">Total 6-Month Revenue (Demo)</p>
-                  <p className="mt-1 font-display text-3xl font-extrabold text-orange-400">
-                    {formatCurrency(totalRevenue)}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <p className="text-xs text-zinc-400">Membership Revenue (Demo)</p>
-                  <p className="mt-1 font-display text-3xl font-extrabold text-white">
-                    {formatCurrency(totalMembershipRevenue)}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                  <p className="text-xs text-zinc-400">Trial Pass Payments (Demo)</p>
-                  <p className="mt-1 font-display text-3xl font-extrabold text-lime-400">
-                    {formatCurrency(totalTrialRevenue)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-                <h2 className="mb-4 text-sm font-bold uppercase text-zinc-300">
-                  Monthly Revenue Trend (Owner Only — Demo Data)
-                </h2>
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={ANALYTICS_DATA.revenueMonthly}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                      <XAxis dataKey="month" stroke="#71717a" fontSize={12} />
-                      <YAxis stroke="#71717a" fontSize={12} />
-                      <Tooltip contentStyle={{ background: '#121216', border: '1px solid #27272a' }} />
-                      <Bar dataKey="membershipRevenue" fill="#f97316" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#121216]">
-                <table className="w-full min-w-[600px] text-left text-sm">
-                  <thead className="border-b border-zinc-800 bg-zinc-950/70 text-xs uppercase text-zinc-400">
-                    <tr>
-                      <th className="px-4 py-3">Reference</th>
-                      <th className="px-4 py-3">Payer</th>
-                      <th className="px-4 py-3">Type</th>
-                      <th className="px-4 py-3">Total (incl. GST)</th>
-                      <th className="px-4 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800">
-                    {DEMO_PAYMENTS.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-mono text-xs text-orange-400">{p.referenceCode}</td>
-                        <td className="px-4 py-3 text-white">{p.payerName}</td>
-                        <td className="px-4 py-3 text-xs text-zinc-300">{p.type}</td>
-                        <td className="px-4 py-3 font-semibold text-white">{formatCurrency(p.totalAmount)}</td>
-                        <td className="px-4 py-3 text-xs text-zinc-400">{p.status}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {section === 'cms' && <OwnerCmsPanel mode="cms" />}
-
-          {section === 'images' && <OwnerImagesPanel />}
-
-          {section === 'plans_offers' && <OwnerCmsPanel mode="plans_offers" />}
-
-          {section === 'settings' && (
-            <div className="grid gap-6 md:grid-cols-2">
-              <div className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-                <h2 className="text-base font-bold text-white">Gym Information</h2>
-                <div className="space-y-2 text-sm text-zinc-300">
-                  <p><span className="text-zinc-500">Brand:</span> {siteData.content.brandName}</p>
-                  <p><span className="text-zinc-500">Address:</span> {siteData.content.address}</p>
-                  <p><span className="text-zinc-500">Phone:</span> {siteData.content.phone}</p>
-                  <p><span className="text-zinc-500">Email:</span> {siteData.content.email}</p>
-                  <p><span className="text-zinc-500">Mon–Fri:</span> {siteData.hours.weekdays}</p>
-                  <p><span className="text-zinc-500">Saturday:</span> {siteData.hours.saturday}</p>
-                  <p><span className="text-zinc-500">Sunday:</span> {siteData.hours.sunday}</p>
-                </div>
-                <Link
-                  href="/"
-                  className="mt-3 inline-block rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400"
+              <div className="lg:col-span-5">
+                <form
+                  onSubmit={handleInviteStaff}
+                  className="space-y-3 rounded-xl border border-zinc-800 bg-[#121216] p-5"
                 >
-                  Open Live Public Website →
-                </Link>
-              </div>
-              <div className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-                <h2 className="text-base font-bold text-white">Demo Accounts</h2>
-                <div className="space-y-2 text-xs text-zinc-300">
-                  <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-                    <p className="font-semibold text-orange-400">Gym Owner / Admin</p>
-                    <p className="font-mono">owner@fitzone.demo / Owner@123</p>
+                  <h2 className="flex items-center gap-2 font-display text-lg font-bold text-white">
+                    <UserPlus className="h-5 w-5 text-orange-400" /> Invite Staff Member
+                  </h2>
+                  <input
+                    required
+                    value={inviteForm.full_name}
+                    onChange={(e) => setInviteForm({ ...inviteForm, full_name: e.target.value })}
+                    placeholder="Full name"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                  />
+                  <input
+                    required
+                    type="email"
+                    value={inviteForm.email}
+                    onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                    placeholder="Email address"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                  />
+                  <input
+                    value={inviteForm.phone}
+                    onChange={(e) => setInviteForm({ ...inviteForm, phone: e.target.value })}
+                    placeholder="Phone (optional)"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      required
+                      value={inviteForm.employee_id}
+                      onChange={(e) =>
+                        setInviteForm({ ...inviteForm, employee_id: e.target.value })
+                      }
+                      placeholder="Employee ID"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                    />
+                    <input
+                      required
+                      type="date"
+                      value={inviteForm.joining_date}
+                      onChange={(e) =>
+                        setInviteForm({ ...inviteForm, joining_date: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                    />
                   </div>
-                  <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-                    <p className="font-semibold text-sky-400">Front-desk Staff</p>
-                    <p className="font-mono">staff@fitzone.demo / Staff@123</p>
-                  </div>
-                </div>
-                <p className="text-[11px] text-zinc-500">
-                  Frontend demo only — changes persist locally in your browser via localStorage.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {section === 'ai' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-500/30 bg-orange-500/10 p-4">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="h-5 w-5 text-orange-400" />
-                  <div>
-                    <p className="text-sm font-bold text-white">
-                      AI Feature 6 — Owner AI Business Assistant (Mock)
-                    </p>
-                    <p className="text-xs text-zinc-300">
-                      Ask business performance questions using 6-month demonstration analytics.
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-                  <ShieldCheck className="h-3.5 w-3.5" /> Read-Only Data Access
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {OWNER_AI_PRESETS.map((p, idx) => (
+                  <input
+                    required
+                    value={inviteForm.designation}
+                    onChange={(e) =>
+                      setInviteForm({ ...inviteForm, designation: e.target.value })
+                    }
+                    placeholder="Designation"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-orange-500 focus:outline-none"
+                  />
                   <button
-                    key={p.question}
-                    type="button"
-                    onClick={() => setSelectedPresetIdx(idx)}
-                    className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-                      idx === selectedPresetIdx
-                        ? 'bg-orange-500 text-zinc-950'
-                        : 'border border-zinc-700 bg-[#121216] text-zinc-300 hover:border-orange-500'
-                    }`}
+                    type="submit"
+                    disabled={saving}
+                    className="w-full rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-bold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
                   >
-                    {p.question}
+                    Send Supabase Staff Invite
                   </button>
-                ))}
-              </div>
-
-              <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-6">
-                <p className="text-xs uppercase tracking-wider text-orange-400">
-                  {activePreset.metricLabel}
-                </p>
-                <p className="mt-1 font-display text-4xl font-extrabold text-white">
-                  {activePreset.metricValue}
-                </p>
-                <p className="mt-3 text-sm leading-relaxed text-zinc-300">{activePreset.answer}</p>
+                </form>
               </div>
             </div>
+          ) : section === 'trials' ? (
+            <OwnerTrialsPanel />
+          ) : section === 'cms' ? (
+            <OwnerCmsPanel mode="cms" onSaved={showNotice} />
+          ) : (
+            <OwnerImagesPanel />
           )}
         </main>
       </div>
     </div>
+  );
+}
+
+export default function OwnerDashboardPage() {
+  return (
+    <AuthGuard requiredRole="OWNER">
+      {(profile) => <OwnerDashboardContent profile={profile} />}
+    </AuthGuard>
   );
 }

@@ -1,411 +1,233 @@
 'use client';
 
 import React from 'react';
-import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
-  DEFAULT_ABOUT_IMAGE,
-  DEFAULT_HERO_IMAGE,
-  SiteContentData,
-  loadSiteContent,
-  restoreDefaultSiteContent,
-  saveSiteContent,
-} from '@/lib/siteContentStore';
-import { deleteImageBlob } from '@/lib/imageDb';
-import { GalleryItem, Trainer } from '@/types';
-import { ImageUploader } from '@/components/owner/ImageUploader';
+  AlertCircle,
+  CheckCircle2,
+  Copy,
+  Image as ImageIcon,
+  Loader2,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  CmsGalleryImage,
+  MediaFolder,
+  MediaUploadResult,
+  ownerCmsApi,
+} from '@/lib/cmsApi';
 
-type MediaTab = 'gallery' | 'trainers' | 'facilities' | 'other';
-
-const GALLERY_CATEGORIES: GalleryItem['category'][] = [
-  'Strength Zone',
-  'Cardio',
-  'Functional',
-  'Classes',
-  'Interior',
-];
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_BYTES = 5 * 1024 * 1024;
 
 export function OwnerImagesPanel() {
-  const [tab, setTab] = React.useState<MediaTab>('gallery');
-  const [draft, setDraft] = React.useState<SiteContentData>(() => loadSiteContent());
+  const [gallery, setGallery] = React.useState<CmsGalleryImage[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [uploading, setUploading] = React.useState(false);
+  const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
 
-  const flash = (msg: string) => {
+  const [folder, setFolder] = React.useState<MediaFolder>('gallery');
+  const [file, setFile] = React.useState<File | null>(null);
+  const [caption, setCaption] = React.useState('');
+  const [category, setCategory] = React.useState('Gym Floor');
+  const [lastUpload, setLastUpload] = React.useState<MediaUploadResult | null>(null);
+
+  const notify = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 4000);
+    setTimeout(() => setNotice(''), 3500);
   };
 
-  const handleSave = () => {
-    saveSiteContent(draft);
-    flash('Saved! All images and trainer profiles are now live on the public website.');
-  };
+  const loadGallery = React.useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setGallery(await ownerCmsApi.listGallery());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load gallery images.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const handleCancel = () => {
-    setDraft(loadSiteContent());
-    flash('Unsaved image changes discarded.');
-  };
-
-  const handleRestore = () => {
-    const defaults = restoreDefaultSiteContent();
-    setDraft(defaults);
-    flash('Restored default FITZONE website images and trainer profiles.');
-  };
-
-  const addGalleryItem = () => {
-    const item: GalleryItem = {
-      id: `gal-${Date.now()}`,
-      title: 'New Gym Photo',
-      category: 'Strength Zone',
-      imageUrl: '',
-      caption: 'Add a short description for this photo.',
+  React.useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const rows = await ownerCmsApi.listGallery();
+        if (active) setGallery(rows);
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load gallery images.');
+      } finally {
+        if (active) setLoading(false);
+      }
     };
-    setDraft((prev) => ({ ...prev, gallery: [item, ...prev.gallery] }));
-  };
-
-  const removeGalleryItem = (item: GalleryItem) => {
-    if (item.imageUrl) void deleteImageBlob(item.imageUrl);
-    setDraft((prev) => ({
-      ...prev,
-      gallery: prev.gallery.filter((g) => g.id !== item.id),
-    }));
-  };
-
-  const addTrainer = () => {
-    const trainer: Trainer = {
-      id: `tr-${Date.now()}`,
-      name: 'New Coach',
-      role: 'Certified Trainer',
-      specialization: 'Strength & Conditioning',
-      experienceYears: 4,
-      experienceLabel: '4 Years Experience',
-      bio: 'Dedicated coach focused on safe progression and consistency.',
-      certifications: ['ACE-CPT'],
-      photoUrl: '',
-      languages: ['English', 'Tamil'],
-      shift: 'Morning & Evening',
+    init();
+    return () => {
+      active = false;
     };
-    setDraft((prev) => ({ ...prev, trainers: [...prev.trainers, trainer] }));
-  };
+  }, []);
 
-  const removeTrainer = (trainer: Trainer) => {
-    if (draft.trainers.length <= 1) {
-      flash('At least one trainer profile is required.');
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    if (!file) {
+      setError('Please choose an image file first.');
       return;
     }
-    if (trainer.photoUrl) void deleteImageBlob(trainer.photoUrl);
-    setDraft((prev) => ({
-      ...prev,
-      trainers: prev.trainers.filter((t) => t.id !== trainer.id),
-    }));
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      setError('Unsupported format. Please select a JPG, PNG, or WEBP image.');
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      setError('File size exceeds the 5 MB limit.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const uploaded = await ownerCmsApi.uploadMedia(folder, file);
+      setLastUpload(uploaded);
+      if (folder === 'gallery') {
+        await ownerCmsApi.createGalleryImage({
+          image_url: uploaded.public_url,
+          caption: caption.trim() || undefined,
+          category: category.trim() || undefined,
+          display_order: gallery.length,
+          is_active: true,
+        });
+        await loadGallery();
+        notify('Image uploaded to Supabase Storage and added to the public gallery.');
+      } else {
+        notify(`Image uploaded to "${folder}". Copy the URL below for your ${folder} record.`);
+      }
+      setFile(null);
+      setCaption('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDeleteStoragePath = async (path: string) => {
+    setError('');
+    try {
+      await ownerCmsApi.deleteMedia(path);
+      setLastUpload(null);
+      notify(`Deleted ${path} from Supabase Storage.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete media file.');
+    }
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header / Action bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-[#121216] p-4">
-        <div>
-          <h2 className="text-base font-bold text-white">Website Images &amp; Gallery (Owner Only)</h2>
-          <p className="text-xs text-zinc-400">
-            Upload, replace, or remove images. Saved changes update the public website immediately
-            and persist via IndexedDB + localStorage.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleCancel}
-            className="rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-300 hover:border-zinc-500"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleRestore}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/10"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Restore Defaults
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400"
-          >
-            <Save className="h-3.5 w-3.5" /> Save Changes
-          </button>
-        </div>
-      </div>
-
+    <div className="space-y-6">
       {notice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-300">
-          {notice}
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" /> {notice}
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+          <AlertCircle className="h-4 w-4 shrink-0" /> {error}
         </div>
       )}
 
-      {/* Category tabs */}
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ['gallery', `Gym Gallery Images (${draft.gallery.length})`],
-            ['trainers', `Trainer Profile Images (${draft.trainers.length})`],
-            ['facilities', `Facilities Images (${draft.facilities.length})`],
-            ['other', 'Other Website Images'],
-          ] as [MediaTab, string][]
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              tab === id
-                ? 'bg-orange-500 text-zinc-950'
-                : 'border border-zinc-800 bg-[#121216] text-zinc-300 hover:border-orange-500'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* 1. Gym Gallery */}
-      {tab === 'gallery' && (
-        <div className="space-y-4">
-          <button
-            type="button"
-            onClick={addGalleryItem}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-700"
-          >
-            <Plus className="h-3.5 w-3.5 text-orange-400" /> Add Gym Gallery Image
-          </button>
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-            {draft.gallery.map((item, idx) => (
-              <div
-                key={item.id}
-                className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-4"
-              >
-                <ImageUploader
-                  label={`Gallery Photo ${idx + 1}`}
-                  value={item.imageUrl}
-                  keyPrefix="gallery"
-                  onChange={(newRef) => {
-                    const next = [...draft.gallery];
-                    next[idx] = { ...item, imageUrl: newRef };
-                    setDraft({ ...draft, gallery: next });
-                  }}
-                  onRemove={() => {
-                    const next = [...draft.gallery];
-                    next[idx] = { ...item, imageUrl: '' };
-                    setDraft({ ...draft, gallery: next });
-                  }}
-                />
-                <input
-                  value={item.title}
-                  onChange={(e) => {
-                    const next = [...draft.gallery];
-                    next[idx] = { ...item, title: e.target.value };
-                    setDraft({ ...draft, gallery: next });
-                  }}
-                  placeholder="Title"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm font-semibold text-white"
-                />
-                <select
-                  value={item.category}
-                  onChange={(e) => {
-                    const next = [...draft.gallery];
-                    next[idx] = {
-                      ...item,
-                      category: e.target.value as GalleryItem['category'],
-                    };
-                    setDraft({ ...draft, gallery: next });
-                  }}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white"
-                >
-                  {GALLERY_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-                <textarea
-                  rows={2}
-                  value={item.caption}
-                  onChange={(e) => {
-                    const next = [...draft.gallery];
-                    next[idx] = { ...item, caption: e.target.value };
-                    setDraft({ ...draft, gallery: next });
-                  }}
-                  placeholder="Caption"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeGalleryItem(item)}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-500/30 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Remove Gallery Card
-                </button>
-              </div>
-            ))}
-          </div>
+      <form onSubmit={handleUpload} className="space-y-4 rounded-xl border border-zinc-800 bg-[#121216] p-5">
+        <div className="flex items-center justify-between">
+          <h3 className="flex items-center gap-2 font-display text-lg font-bold text-white">
+            <Upload className="h-5 w-5 text-orange-400" /> Upload Image (fitzone-media)
+          </h3>
+          <span className="text-[11px] text-zinc-400">JPG / PNG / WEBP • Max 5 MB</span>
         </div>
-      )}
 
-      {/* 2. Trainer Profiles */}
-      {tab === 'trainers' && (
-        <div className="space-y-4">
-          <button
-            type="button"
-            onClick={addTrainer}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-700"
-          >
-            <Plus className="h-3.5 w-3.5 text-orange-400" /> Add Trainer Profile
-          </button>
-          <div className="grid gap-5 md:grid-cols-2">
-            {draft.trainers.map((t, idx) => (
-              <div
-                key={t.id}
-                className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-5"
-              >
-                <ImageUploader
-                  label={`Trainer Photo — ${t.name}`}
-                  value={t.photoUrl}
-                  keyPrefix="trainer"
-                  previewClassName="h-48 w-full object-top"
-                  onChange={(newRef) => {
-                    const next = [...draft.trainers];
-                    next[idx] = { ...t, photoUrl: newRef };
-                    setDraft({ ...draft, trainers: next });
-                  }}
-                  onRemove={() => {
-                    const next = [...draft.trainers];
-                    next[idx] = { ...t, photoUrl: '' };
-                    setDraft({ ...draft, trainers: next });
-                  }}
-                />
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input
-                    value={t.name}
-                    onChange={(e) => {
-                      const next = [...draft.trainers];
-                      next[idx] = { ...t, name: e.target.value };
-                      setDraft({ ...draft, trainers: next });
-                    }}
-                    placeholder="Trainer name"
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm font-semibold text-white"
-                  />
-                  <input
-                    value={t.role}
-                    onChange={(e) => {
-                      const next = [...draft.trainers];
-                      next[idx] = { ...t, role: e.target.value };
-                      setDraft({ ...draft, trainers: next });
-                    }}
-                    placeholder="Designation"
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <input
-                  value={t.specialization}
-                  onChange={(e) => {
-                    const next = [...draft.trainers];
-                    next[idx] = { ...t, specialization: e.target.value };
-                    setDraft({ ...draft, trainers: next });
-                  }}
-                  placeholder="Specialization"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-orange-300"
-                />
-                <textarea
-                  rows={2}
-                  value={t.bio}
-                  onChange={(e) => {
-                    const next = [...draft.trainers];
-                    next[idx] = { ...t, bio: e.target.value };
-                    setDraft({ ...draft, trainers: next });
-                  }}
-                  placeholder="Bio / description"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeTrainer(t)}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-500/30 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Remove Trainer
-                </button>
-              </div>
-            ))}
-          </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <select value={folder} onChange={(e) => setFolder(e.target.value as MediaFolder)} className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white">
+            <option value="gallery">Gallery (adds to public gallery)</option>
+            <option value="trainers">Trainers</option>
+            <option value="facilities">Facilities</option>
+            <option value="website">Website</option>
+          </select>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300"
+          />
+          {folder === 'gallery' && (
+            <>
+              <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Caption (optional)" className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white" />
+              <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Category (e.g. Gym Floor)" className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white" />
+            </>
+          )}
         </div>
-      )}
 
-      {/* 3. Facilities */}
-      {tab === 'facilities' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          {draft.facilities.map((fac, idx) => (
-            <div
-              key={fac.id}
-              className="space-y-3 rounded-2xl border border-zinc-800 bg-[#121216] p-5"
-            >
-              <ImageUploader
-                label={`Facility — ${fac.name}`}
-                value={fac.imageUrl}
-                keyPrefix="facility"
-                onChange={(newRef) => {
-                  const next = [...draft.facilities];
-                  next[idx] = { ...fac, imageUrl: newRef };
-                  setDraft({ ...draft, facilities: next });
-                }}
-                onRemove={() => {
-                  const next = [...draft.facilities];
-                  next[idx] = { ...fac, imageUrl: '' };
-                  setDraft({ ...draft, facilities: next });
-                }}
-              />
-              <input
-                value={fac.name}
-                onChange={(e) => {
-                  const next = [...draft.facilities];
-                  next[idx] = { ...fac, name: e.target.value };
-                  setDraft({ ...draft, facilities: next });
-                }}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm font-semibold text-white"
-              />
-              <textarea
-                rows={2}
-                value={fac.description}
-                onChange={(e) => {
-                  const next = [...draft.facilities];
-                  next[idx] = { ...fac, description: e.target.value };
-                  setDraft({ ...draft, facilities: next });
-                }}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200"
-              />
+        <button type="submit" disabled={uploading || !file} className="inline-flex items-center gap-2 rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400 disabled:opacity-50">
+          {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+          {uploading ? 'Uploading to Supabase Storage...' : 'Upload Image'}
+        </button>
+
+        {lastUpload && (
+          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+            <p className="font-semibold text-emerald-300">Uploaded Path: {lastUpload.path}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="truncate rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300">{lastUpload.public_url}</code>
+              <button type="button" onClick={() => navigator.clipboard?.writeText(lastUpload.public_url)} className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-orange-500"><Copy className="h-3 w-3" /> Copy URL</button>
+              <button type="button" onClick={() => handleDeleteStoragePath(lastUpload.path)} className="inline-flex items-center gap-1 rounded border border-red-500/40 px-2 py-1 text-red-300 hover:bg-red-500/10"><Trash2 className="h-3 w-3" /> Delete File</button>
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+      </form>
 
-      {/* 4. Other Website Images (Hero & About) */}
-      {tab === 'other' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-            <ImageUploader
-              label="Homepage Hero Background Image"
-              value={draft.heroImageUrl}
-              keyPrefix="hero"
-              previewClassName="h-52 w-full"
-              onChange={(newRef) => setDraft({ ...draft, heroImageUrl: newRef })}
-              onRemove={() => setDraft({ ...draft, heroImageUrl: DEFAULT_HERO_IMAGE })}
-            />
-          </div>
-          <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5">
-            <ImageUploader
-              label="About Section Featured Image"
-              value={draft.aboutImageUrl}
-              keyPrefix="about"
-              previewClassName="h-52 w-full"
-              onChange={(newRef) => setDraft({ ...draft, aboutImageUrl: newRef })}
-              onRemove={() => setDraft({ ...draft, aboutImageUrl: DEFAULT_ABOUT_IMAGE })}
-            />
-          </div>
+      <div className="rounded-xl border border-zinc-800 bg-[#121216] p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="flex items-center gap-2 font-display text-lg font-bold text-white">
+            <ImageIcon className="h-5 w-5 text-orange-400" /> Gallery Images ({gallery.length})
+          </h3>
+          <button type="button" onClick={loadGallery} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-orange-500/60">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
         </div>
-      )}
+
+        {loading ? (
+          <div className="flex items-center justify-center py-8 text-sm text-zinc-400">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin text-orange-500" /> Loading gallery...
+          </div>
+        ) : gallery.length === 0 ? (
+          <p className="py-6 text-center text-sm text-zinc-400">No gallery images uploaded yet.</p>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {gallery.map((img) => (
+              <div key={img.id} className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={img.image_url} alt={img.caption || 'FITZONE gallery image'} className="h-40 w-full object-cover" />
+                <div className="flex items-center justify-between gap-2 p-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-white">{img.caption || 'Untitled'}</p>
+                    <p className="text-zinc-400">{img.category || 'General'} • {img.is_active ? 'Active' : 'Inactive'}</p>
+                  </div>
+                  {img.is_active && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await ownerCmsApi.deactivateGalleryImage(img.id);
+                        await loadGallery();
+                        notify('Gallery image deactivated.');
+                      }}
+                      className="shrink-0 rounded border border-red-500/40 px-2 py-1 text-red-300 hover:bg-red-500/10"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

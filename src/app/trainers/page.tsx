@@ -1,77 +1,80 @@
 'use client';
 
-import { Award, Languages, Clock } from 'lucide-react';
+import React from 'react';
+import { AlertCircle, Loader2, User } from 'lucide-react';
 import { PublicShell } from '@/components/layout/PublicShell';
-import { SmartImage } from '@/components/public/SmartImage';
-import { useSiteContent } from '@/lib/siteContentStore';
+import { CmsTrainer, publicCmsApi } from '@/lib/cmsApi';
 
 export default function TrainersPage() {
-  const { trainers } = useSiteContent();
+  const [trainers, setTrainers] = React.useState<CmsTrainer[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const data = await publicCmsApi.getTrainers();
+        if (active) setTrainers(data);
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load trainers.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <PublicShell>
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
-        <div className="max-w-2xl">
-          <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-orange-400">
-            Certified Coaching Team
-          </p>
-          <h1 className="mt-2 font-display text-5xl font-extrabold uppercase text-white sm:text-6xl">
-            Our Trainers
+      <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
+        <div className="mb-10 text-center">
+          <p className="font-mono text-xs uppercase tracking-widest text-orange-400">Coaching Team</p>
+          <h1 className="mt-2 font-display text-3xl font-extrabold uppercase text-white sm:text-4xl">
+            Meet Our Trainers
           </h1>
-          <p className="mt-3 text-sm text-zinc-400 sm:text-base">
-            Experienced coaches specializing in strength, weight loss, ladies-only conditioning,
-            athletic performance, and mobility — fluent in English and Tamil.
-          </p>
         </div>
 
-        <div className="mt-12 grid gap-7 md:grid-cols-2 lg:grid-cols-3">
-          {trainers.map((trainer) => (
-            <article
-              key={trainer.id}
-              className="group relative flex h-[540px] flex-col justify-end overflow-hidden rounded-3xl"
-            >
-              <SmartImage
-                src={trainer.photoUrl}
-                alt={trainer.name}
-                className="absolute inset-0 h-full w-full object-cover object-top transition duration-500 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D] via-[#0B0B0D]/65 to-transparent" />
+        {error && (
+          <div role="alert" className="mx-auto mb-6 flex max-w-xl items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+            <AlertCircle className="h-4 w-4 shrink-0" /> {error}
+          </div>
+        )}
 
-              <div className="relative z-10 p-6">
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-orange-500 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-950">
-                    {trainer.experienceLabel}
-                  </span>
-                  <span className="rounded-full bg-white/15 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-white backdrop-blur-md">
-                    {trainer.role}
-                  </span>
-                </div>
-
-                <h2 className="mt-3 font-display text-4xl font-extrabold uppercase leading-none text-white">
-                  {trainer.name}
-                </h2>
-                <p className="mt-1 text-sm font-bold text-orange-400">{trainer.specialization}</p>
-                <p className="mt-2.5 text-xs leading-relaxed text-zinc-300">{trainer.bio}</p>
-
-                <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 border-t border-white/15 pt-3 text-[11px] font-semibold text-zinc-300">
-                  <span className="inline-flex items-center gap-1">
-                    <Award className="h-3.5 w-3.5 text-lime-400" />
-                    {trainer.certifications.join(' • ')}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Languages className="h-3.5 w-3.5 text-orange-400" />
-                    {trainer.languages.join(', ')}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3.5 w-3.5 text-zinc-400" />
-                    {trainer.shift}
-                  </span>
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-sm text-zinc-400">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin text-orange-500" /> Loading trainers...
+          </div>
+        ) : trainers.length === 0 ? (
+          <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-10 text-center text-sm text-zinc-400">
+            No trainer profiles are published yet.
+          </div>
+        ) : (
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {trainers.map((t) => (
+              <div key={t.id} className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#121216]">
+                {t.image_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={t.image_url} alt={t.full_name} className="h-56 w-full object-cover" />
+                ) : (
+                  <div className="flex h-56 items-center justify-center bg-zinc-950 text-zinc-600">
+                    <User className="h-14 w-14" />
+                  </div>
+                )}
+                <div className="p-5">
+                  <h2 className="font-display text-lg font-bold text-white">{t.full_name}</h2>
+                  <p className="text-xs font-semibold text-orange-400">{t.designation}</p>
+                  {t.experience && <p className="mt-1 text-xs text-zinc-400">Experience: {t.experience}</p>}
+                  {t.bio && <p className="mt-2 text-sm text-zinc-300">{t.bio}</p>}
                 </div>
               </div>
-            </article>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        )}
+      </div>
     </PublicShell>
   );
 }

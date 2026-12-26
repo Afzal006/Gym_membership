@@ -4,7 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Menu, X, Zap, LogIn } from 'lucide-react';
-import { GYM_CONTENT } from '@/data/gym';
+import { getSettingValue, usePublicCmsSettings } from '@/lib/usePublicCms';
 import { cn } from '@/lib/utils';
 
 const NAV_LINKS = [
@@ -20,6 +20,13 @@ const NAV_LINKS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const { settings } = usePublicCmsSettings();
+  const brand = getSettingValue(settings, 'brand');
+  const brandName =
+    brand && typeof brand.name === 'string' && brand.name.trim()
+      ? brand.name
+      : 'FITZONE';
+
   const [open, setOpen] = React.useState(false);
   const [activeSection, setActiveSection] = React.useState('home');
 
@@ -47,7 +54,6 @@ export function Navbar() {
   return (
     <header className="sticky top-0 z-40 border-b border-outline-variant bg-surface/95 backdrop-blur-md">
       <div className="mx-auto flex h-20 max-w-[1280px] items-center justify-between gap-4 px-4 lg:px-6">
-        {/* FITZONE Logo */}
         <Link
           href={pathname === '/' ? '#home' : '/'}
           className="flex shrink-0 items-center gap-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -56,17 +62,16 @@ export function Navbar() {
             <Zap className="h-5 w-5 fill-on-primary" aria-hidden="true" />
           </span>
           <span className="font-display text-[22px] font-bold uppercase leading-[28px] tracking-tight text-on-surface">
-            {GYM_CONTENT.brandName}
+            {brandName}
           </span>
         </Link>
 
-        {/* Desktop Nav Links */}
         <nav aria-label="Primary Navigation" className="hidden items-center gap-6 xl:flex">
           {NAV_LINKS.map((link) => {
             const isActive =
               (pathname === '/' && activeSection === link.section) ||
               (pathname === '/plans' && link.section === 'membership') ||
-              (pathname === `/${link.section}`);
+              pathname === `/${link.section}`;
             return (
               <Link
                 key={link.section}
@@ -84,7 +89,6 @@ export function Navbar() {
           })}
         </nav>
 
-        {/* Header Actions */}
         <div className="flex shrink-0 items-center gap-2.5">
           <Link
             href="/login"
@@ -111,7 +115,6 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Mobile Dropdown Menu */}
       {open && (
         <div className="border-t border-outline-variant bg-surface-container px-4 py-4 xl:hidden">
           <nav aria-label="Mobile Navigation" className="grid grid-cols-2 gap-2">

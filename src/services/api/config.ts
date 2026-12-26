@@ -16,7 +16,7 @@ export const API_ENDPOINTS = {
   enquiries: '/public/enquiries',
   trialSlots: '/public/trials/slots',
   trialBookings: '/public/trials/bookings',
-  chatbot: '/public/ai/assistant',
+  chatbot: '/chatbot/message',
 
   // Auth (Staff & Owner only)
   login: '/auth/login',

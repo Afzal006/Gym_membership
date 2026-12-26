@@ -3,43 +3,30 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Zap, Shield, UserCheck, ArrowLeft } from 'lucide-react';
-import { DEMO_AUTH_STORAGE_KEY, useSiteContent } from '@/lib/siteContentStore';
-
-const DEMO_ACCOUNTS = {
-  STAFF: {
-    email: 'staff@fitzone.demo',
-    password: 'Staff@123',
-    redirect: '/dashboard/staff',
-    label: 'Front-desk Staff',
-  },
-  OWNER: {
-    email: 'owner@fitzone.demo',
-    password: 'Owner@123',
-    redirect: '/dashboard/owner',
-    label: 'Gym Owner / Admin',
-  },
-} as const;
+import { Zap, Shield, UserCheck, ArrowLeft, Loader2, AlertCircle } from 'lucide-react';
+import { useSiteContent } from '@/lib/siteContentStore';
+import {
+  clearAccessToken,
+  fetchVerifiedProfile,
+  isSupabaseClientAuthConfigured,
+  signInWithSupabasePassword,
+  storeAccessToken,
+} from '@/lib/authSession';
 
 export default function LoginPage() {
   const router = useRouter();
   const siteData = useSiteContent();
-  const [role, setRole] = React.useState<'STAFF' | 'OWNER'>('STAFF');
-  const [email, setEmail] = React.useState<string>(DEMO_ACCOUNTS.STAFF.email);
-  const [password, setPassword] = React.useState<string>(DEMO_ACCOUNTS.STAFF.password);
+  const [selectedPortal, setSelectedPortal] = React.useState<'STAFF' | 'OWNER'>('STAFF');
+  const [email, setEmail] = React.useState('');
+  const [password, setPassword] = React.useState('');
   const [error, setError] = React.useState('');
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
 
-  const switchRole = (nextRole: 'STAFF' | 'OWNER') => {
-    setRole(nextRole);
-    setEmail(DEMO_ACCOUNTS[nextRole].email);
-    setPassword(DEMO_ACCOUNTS[nextRole].password);
-    setError('');
-  };
+  const authConfigured = isSupabaseClientAuthConfigured();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedEmail = email.trim().toLowerCase();
-    const expected = DEMO_ACCOUNTS[role];
 
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setError('Please enter a valid email address.');
@@ -51,20 +38,32 @@ export default function LoginPage() {
       return;
     }
 
-    if (trimmedEmail !== expected.email || password !== expected.password) {
-      setError(
-        `Invalid demo credentials for ${expected.label}. Use ${expected.email} / ${expected.password}.`
-      );
-      return;
-    }
+    setError('');
+    setIsSubmitting(true);
 
     try {
-      window.localStorage.setItem(DEMO_AUTH_STORAGE_KEY, role);
-    } catch {
-      // ignore storage errors in restricted contexts
-    }
+      const { accessToken } = await signInWithSupabasePassword(trimmedEmail, password);
+      const profile = await fetchVerifiedProfile(accessToken);
 
-    router.push(expected.redirect);
+      // Never trust the portal tab selected by the client; redirect by backend-verified role.
+      if (selectedPortal === 'OWNER' && profile.role !== 'OWNER') {
+        clearAccessToken();
+        setError('This account does not have Gym Owner permissions.');
+        return;
+      }
+
+      storeAccessToken(accessToken);
+      router.push(profile.role === 'OWNER' ? '/dashboard/owner' : '/dashboard/staff');
+    } catch (err) {
+      clearAccessToken();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to sign in. Please verify your credentials and try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -86,17 +85,34 @@ export default function LoginPage() {
               Portal Login
             </h1>
             <p className="text-xs text-zinc-400">
-              Frontend Demo Only — Not real authentication
+              Secured by Supabase Auth (Staff &amp; Owner only)
             </p>
           </div>
         </div>
 
+        {!authConfigured && (
+          <div
+            role="status"
+            className="mt-5 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              Add <code className="font-mono">NEXT_PUBLIC_SUPABASE_URL</code> and{' '}
+              <code className="font-mono">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> to{' '}
+              <code className="font-mono">frontend/.env.local</code> to enable live sign-in.
+            </span>
+          </div>
+        )}
+
         <div className="mt-6 grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
           <button
             type="button"
-            onClick={() => switchRole('STAFF')}
+            onClick={() => {
+              setSelectedPortal('STAFF');
+              setError('');
+            }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
-              role === 'STAFF'
+              selectedPortal === 'STAFF'
                 ? 'bg-orange-500 text-zinc-950'
                 : 'text-zinc-400 hover:text-white'
             }`}
@@ -105,9 +121,12 @@ export default function LoginPage() {
           </button>
           <button
             type="button"
-            onClick={() => switchRole('OWNER')}
+            onClick={() => {
+              setSelectedPortal('OWNER');
+              setError('');
+            }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
-              role === 'OWNER'
+              selectedPortal === 'OWNER'
                 ? 'bg-orange-500 text-zinc-950'
                 : 'text-zinc-400 hover:text-white'
             }`}
@@ -124,53 +143,57 @@ export default function LoginPage() {
             <input
               id="login-email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
                 if (error) setError('');
               }}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+              placeholder="Enter your Supabase Auth email"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-500 focus:outline-none"
             />
           </div>
           <div>
             <label htmlFor="login-password" className="mb-1.5 block text-xs font-medium text-zinc-300">
-              Password (Demo)
+              Password
             </label>
             <input
               id="login-password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
                 if (error) setError('');
               }}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white focus:border-orange-500 focus:outline-none"
+              placeholder="Enter your password"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-500 focus:outline-none"
             />
           </div>
           {error && (
-            <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <p
+              role="alert"
+              className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+            >
               {error}
             </p>
           )}
           <button
             type="submit"
-            className="w-full rounded-lg bg-orange-500 px-4 py-3 text-sm font-bold text-zinc-950 transition hover:bg-orange-400"
+            disabled={isSubmitting}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-3 text-sm font-bold text-zinc-950 transition hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Enter {DEMO_ACCOUNTS[role].label} Dashboard →
+            {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            {isSubmitting
+              ? 'Signing in...'
+              : `Sign In to ${selectedPortal === 'OWNER' ? 'Owner' : 'Staff'} Dashboard →`}
           </button>
         </form>
 
-        <div className="mt-5 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] leading-relaxed text-zinc-400">
-          <p className="font-semibold text-zinc-200">Demo Credentials:</p>
+        <div className="mt-5 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] leading-relaxed text-zinc-400">
           <p>
-            <strong>Front-desk Staff:</strong>{' '}
-            <code className="text-orange-300">staff@fitzone.demo</code> /{' '}
-            <code className="text-orange-300">Staff@123</code>
-          </p>
-          <p>
-            <strong>Gym Owner / Admin:</strong>{' '}
-            <code className="text-orange-300">owner@fitzone.demo</code> /{' '}
-            <code className="text-orange-300">Owner@123</code>
+            Public staff registration is disabled. Accounts are created only by the{' '}
+            <strong>Gym Owner</strong> via Supabase Auth invitation.
           </p>
           <p className="pt-1 text-zinc-500">
             Only <strong>Visitor</strong>, <strong>Front-desk Staff</strong>, and{' '}

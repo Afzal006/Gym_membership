@@ -1,71 +1,78 @@
 'use client';
 
-import { CheckCircle2, Users } from 'lucide-react';
+import React from 'react';
+import { AlertCircle, Dumbbell, Loader2 } from 'lucide-react';
 import { PublicShell } from '@/components/layout/PublicShell';
-import { SmartImage } from '@/components/public/SmartImage';
-import { useSiteContent } from '@/lib/siteContentStore';
+import { CmsFacility, publicCmsApi } from '@/lib/cmsApi';
 
 export default function FacilitiesPage() {
-  const { facilities } = useSiteContent();
+  const [facilities, setFacilities] = React.useState<CmsFacility[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const data = await publicCmsApi.getFacilities();
+        if (active) setFacilities(data);
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load facilities.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <PublicShell>
-      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-400">
-            Equipment &amp; Spaces
-          </p>
-          <h1 className="mt-2 font-display text-4xl font-extrabold uppercase text-white sm:text-5xl">
-            Gym Facilities
+      <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
+        <div className="mb-10 text-center">
+          <p className="font-mono text-xs uppercase tracking-widest text-orange-400">Training Zones</p>
+          <h1 className="mt-2 font-display text-3xl font-extrabold uppercase text-white sm:text-4xl">
+            Our Facilities
           </h1>
-          <p className="mt-3 text-sm text-zinc-400 sm:text-base">
-            12,000 sq.ft of dedicated strength, cardio, functional turf, ladies-only studio, and
-            recovery amenities.
-          </p>
         </div>
 
-        <div className="mt-10 space-y-6">
-          {facilities.map((fac, idx) => (
-            <div
-              key={fac.id}
-              className="grid overflow-hidden rounded-2xl border border-zinc-800 bg-[#121216] md:grid-cols-2"
-            >
-              <div className={idx % 2 === 1 ? 'md:order-2' : ''}>
-                <SmartImage
-                  src={fac.imageUrl}
-                  alt={fac.name}
-                  className="h-64 w-full object-cover md:h-full"
-                />
-              </div>
-              <div className="flex flex-col justify-center p-6 sm:p-8">
-                <span className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-400">
-                  {fac.category}
-                </span>
-                <h2 className="mt-1 font-display text-3xl font-bold uppercase text-white">
-                  {fac.name}
-                </h2>
-                <p className="mt-3 text-sm leading-relaxed text-zinc-400">{fac.description}</p>
-                <div className="mt-5 flex flex-wrap gap-2">
-                  {fac.highlights.map((h) => (
-                    <span
-                      key={h}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 text-xs font-medium text-zinc-200"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5 text-lime-400" />
-                      {h}
-                    </span>
-                  ))}
-                </div>
-                {fac.capacity && (
-                  <p className="mt-5 inline-flex items-center gap-1.5 text-xs text-zinc-500">
-                    <Users className="h-3.5 w-3.5" /> Typical zone capacity: {fac.capacity}
-                  </p>
+        {error && (
+          <div role="alert" className="mx-auto mb-6 flex max-w-xl items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+            <AlertCircle className="h-4 w-4 shrink-0" /> {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-sm text-zinc-400">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin text-orange-500" /> Loading facilities...
+          </div>
+        ) : facilities.length === 0 ? (
+          <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-10 text-center text-sm text-zinc-400">
+            No facilities are published yet.
+          </div>
+        ) : (
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {facilities.map((fac) => (
+              <div key={fac.id} className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#121216]">
+                {fac.image_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={fac.image_url} alt={fac.name} className="h-48 w-full object-cover" />
+                ) : (
+                  <div className="flex h-48 items-center justify-center bg-zinc-950 text-zinc-600">
+                    <Dumbbell className="h-12 w-12" />
+                  </div>
                 )}
+                <div className="p-5">
+                  <h2 className="font-display text-lg font-bold text-white">{fac.name}</h2>
+                  {fac.description && <p className="mt-2 text-sm text-zinc-300">{fac.description}</p>}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        )}
+      </div>
     </PublicShell>
   );
 }
