@@ -13,6 +13,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Receipt,
   RefreshCw,
   Search,
   UserCog,
@@ -24,6 +25,8 @@ import {
 import { AuthGuard } from '@/components/auth/AuthGuard';
 import { OwnerCmsPanel } from '@/components/owner/OwnerCmsPanel';
 import { OwnerImagesPanel } from '@/components/owner/OwnerImagesPanel';
+import { OwnerRefundsPanel } from '@/components/owner/OwnerRefundsPanel';
+import { OwnerReportsPanel } from '@/components/owner/OwnerReportsPanel';
 import { OwnerTrialsPanel } from '@/components/owner/OwnerTrialsPanel';
 import { AuthProfile, signOutFromFitzone } from '@/lib/authSession';
 import {
@@ -35,7 +38,15 @@ import {
   StaffMember,
 } from '@/lib/crmApi';
 
-type OwnerSection = 'overview' | 'leads' | 'staff' | 'trials' | 'cms' | 'images';
+type OwnerSection =
+  | 'overview'
+  | 'leads'
+  | 'staff'
+  | 'trials'
+  | 'refunds'
+  | 'reports'
+  | 'cms'
+  | 'images';
 
 const LEAD_STATUSES: ApiLeadStatus[] = [
   'NEW',
@@ -212,6 +223,8 @@ function OwnerDashboardContent({ profile }: { profile: AuthProfile }) {
     { key: 'leads', label: 'All Enquiries', icon: <Users className="h-4 w-4" /> },
     { key: 'staff', label: 'Staff Management', icon: <UserCog className="h-4 w-4" /> },
     { key: 'trials', label: 'Trials & Slots', icon: <Calendar className="h-4 w-4" /> },
+    { key: 'refunds', label: 'Refunds', icon: <Receipt className="h-4 w-4" /> },
+    { key: 'reports', label: 'Analytics & Reports', icon: <BarChart3 className="h-4 w-4" /> },
     { key: 'cms', label: 'Website Content', icon: <FileEdit className="h-4 w-4" /> },
     { key: 'images', label: 'Images & Gallery', icon: <Images className="h-4 w-4" /> },
   ];
@@ -568,6 +581,10 @@ function OwnerDashboardContent({ profile }: { profile: AuthProfile }) {
             </div>
           ) : section === 'trials' ? (
             <OwnerTrialsPanel />
+          ) : section === 'refunds' ? (
+            <OwnerRefundsPanel />
+          ) : section === 'reports' ? (
+            <OwnerReportsPanel />
           ) : section === 'cms' ? (
             <OwnerCmsPanel mode="cms" onSaved={showNotice} />
           ) : (
